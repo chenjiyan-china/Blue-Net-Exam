@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+.venv/
+venv/
+env/
+
+# 运行产物
+out_*/
+output/
+output_v2/
+qr_out/
+*.log
+
+# 数据 / 缓存
+data/__pycache__/
+*.jpg
+*.png
+!docs/**/*.png
+
+# 打包
+dist/
+*.zip
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 标定（含现场参数，按需提交）
+calib.json
+homography_*.json

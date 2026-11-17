@@ -1,0 +1,107 @@
+# 反恐排爆救援机器人 · 视觉与控制
+
+树莓派 4B + USB 摄像头，负责**二维码识别、目标识别、坐标换算**，通过串口与控制板（机械臂/底盘）通信。
+
+---
+
+## 目录结构
+
+```
+.
+├── README.md                 本文件
+├── requirements.txt          Python 依赖
+├── .gitignore
+├── docs/
+│   ├── protocol_cheatsheet.md   串口协议速查表（v1.1，给电控看）
+│   └── serial_protocol.md       串口协议完整规范
+├── pi/                       ★ 树莓派上运行的代码
+│   ├── webcam.py                 摄像头网页直播（MJPEG）
+│   ├── qr_task.py                二维码 A+B+C 解析
+│   ├── qr_scan.py                扫码工具（实时/图片/标定）
+│   ├── qr_analyze.py             批量分析二维码照片
+│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
+│   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
+│   ├── calibrate.py              单应矩阵标定工具
+│   ├── serial_link.py            串口协议实现（分帧/校验/ACK/心跳）
+│   └── pi_main.py                状态机主控
+├── sim/                      本地测试（不需要硬件）
+│   ├── stm32_sim.py              控制板模拟器
+│   ├── test_protocol.py          协议自测（17 项）
+│   └── test_vision.py            坐标变换数值验证
+├── demo/
+│   └── demo_protocol.py      串口数据包演示（给电控）
+└── data/
+    ├── feat_extract2.py          特征提取（不依赖 OpenCV）
+    ├── train_eval2.py            分类规则评估
+    └── features2.csv             153 条样本特征表
+```
+
+---
+
+## 快速开始（树莓派）
+
+```bash
+# 1. 装依赖（建议虚拟环境）
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. 看摄像头画面
+python pi/webcam.py            # 浏览器打开 http://<IP>:8080
+
+# 3. 扫二维码
+python pi/qr_scan.py           # 实时
+python pi/qr_scan.py --image qr.jpg
+
+# 4. 测串口协议（不需要硬件）
+python sim/test_protocol.py    # 应该 17 项全过
+python demo/demo_protocol.py --show
+
+# 5. 验证坐标变换
+python sim/test_vision.py
+```
+
+> 如果脚本之间互相 import 报错，在 `pi/` 目录下运行即可（同目录导入）。
+
+---
+
+## 串口协议 v1.1 摘要
+
+```
+$TYPE,seq,arg1,arg2,*CC\r\n      CC = '$' 与 '*' 之间所有字符的 XOR
+```
+
+| 方向 | 消息 |
+|---|---|
+| Pi → 板 | `TASK`（扫码结果）、`TGT`、`GRAB x,y,z,color`、`PASS`、`HALT`、`RESUME`、`ALIGN` |
+| 板 → Pi | `STOP`、`ARRIVED`、`HALTED`、`DONE`、`ACK`、`NAK` |
+
+- 115200 8N1，3.3V TTL，**必须共地**
+- 走 USB 转串口（`/dev/ttyUSB0` 或 `/dev/ttyACM0`）
+- ACK 超时 200ms，重传 3 次；心跳 500ms，1.5s 判死
+
+详见 [docs/protocol_cheatsheet.md](docs/protocol_cheatsheet.md)。
+
+---
+
+## 视觉方案要点
+
+| 项目 | 参数 |
+|---|---|
+| 相机安装 | 车体前部固定，高 25~28cm，俯角 30° |
+| 二维码 | 80mm，停车距离 35~40cm，约 130px 宽 |
+| 目标高度 | 排爆球 34.4mm / 转盘目标 110mm / 安置区 0mm |
+| 坐标补偿 | `x = Cx + (x0-Cx)·(H-h)/H` |
+
+高度补偿不可省略：不补偿时，10cm 高的目标在 30cm 处会偏 48mm，转盘目标会偏 259mm。
+
+---
+
+## 状态
+
+- ✅ 串口协议 v1.1 + 双向 ACK/重传/心跳（自测通过）
+- ✅ 扫码工具 + A+B+C 解析
+- ✅ 球/圆台识别（实测 97.6% / 88.9%，加合理性闸门后 100%）
+- ✅ 坐标变换 + 高度补偿（数值验证 0 误差）
+- ⏳ 机械臂基座原点确定后做正式标定
+- ⏳ 实车联调
