@@ -1,0 +1,17 @@
+# 两台同型号 USB 相机 → 稳定的设备名
+#
+# 安装：
+#   sudo cp 99-cam-roles.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# 怎么填 KERNELS：
+#   1. 先只插「颜色相机」，执行 python3 cam_devices.py --list
+#      记下它的 USB 口（形如 1-1.3）
+#   2. 再插上「扫码相机」，同样看一次，记下另一个口（形如 1-1.2）
+#   3. 把下面两行的 KERNELS 换成实际端口
+#
+# 之后 python 里可以直接用 /dev/cam_color 和 /dev/cam_qr，
+# camera_conf.device_for() 会优先用这两个名字。
+
+SUBSYSTEM=="video4linux", KERNELS=="1-1.3", ATTRS{index}=="0", SYMLINK+="cam_color"
+SUBSYSTEM=="video4linux", KERNELS=="1-1.2", ATTRS{index}=="0", SYMLINK+="cam_qr"

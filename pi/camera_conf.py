@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""相机角色分配：哪一台看颜色、哪一台扫二维码
+
+两台同型号 USB 相机在系统里都是 `/dev/videoN`，**编号会随插拔/开机顺序变**，
+所以不能把 "video0 = 颜色" 写死。这里按下面的优先级给每个角色找设备：
+
+1. `/dev/cam_color` `/dev/cam_qr`  —— udev 按 USB 口生成的稳定链接（最可靠）
+2. 仓库里的 `cameras.json`：`{"color": "/dev/video0", "qr": "/dev/video2"}`
+3. 环境变量 `CAM_COLOR` / `CAM_QR`
+4. 默认索引（color=0, qr=1）
+
+配套命令
+--------
+    python3 cam_devices.py --list          # 列出当前插着的相机（含 USB 口）
+    python3 cam_devices.py --set color 0   # 写入 cameras.json
+    python3 cam_devices.py --check         # 检查两个角色是否都能打开
+"""
+import glob
+import json
+import os
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONF_PATH = os.path.join(HERE, "cameras.json")
+
+ROLES = ("color", "qr")
+DEFAULT_INDEX = {"color": 0, "qr": 1}
+
+# v4l2 控制名 → (最小, 最大)
+CTRL_RANGE = {
+    "brightness": (-64, 64),
+    "contrast": (0, 100),
+    "saturation": (0, 100),
+    "gamma": (100, 500),
+    "sharpness": (0, 100),
+    "backlight_compensation": (0, 121),
+    "white_balance_temperature": (2800, 6500),
+    "exposure_time_absolute": (50, 10000),
+    "power_line_frequency": (0, 2),
+}
+
+
+# ---------------------------------------------------------------- 设备发现
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def scan(include_all=False):
+    """列出「采集节点」
+
+    默认只保留 USB 相机（树莓派内部的 codec/ISP 节点也带 index=0，
+    但它们不是相机，混进来会把索引搞乱）。
+    """
+    out = []
+    for node in sorted(glob.glob("/dev/video*"),
+                       key=lambda p: int(p.replace("/dev/video", "") or 0)):
+        n = os.path.basename(node)
+        idx = _read("/sys/class/video4linux/%s/index" % n)
+        if idx != "0":              # index=1 是 metadata 节点，不能出图
+            continue
+        name = _read("/sys/class/video4linux/%s/name" % n)
+        dev_link = os.path.realpath("/sys/class/video4linux/%s/device" % n)
+        is_usb = "/usb" in dev_link
+        if not is_usb and not include_all:
+            continue
+        port = os.path.basename(dev_link).split(":")[0]
+        out.append({"node": node, "name": name, "port": port,
+                    "usb": dev_link, "is_usb": is_usb})
+    return out
+
+
+def load_conf():
+    try:
+        with open(CONF_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_conf(conf):
+    with open(CONF_PATH, "w") as f:
+        json.dump(conf, f, indent=2)
+    return CONF_PATH
+
+
+def device_for(role):
+    """按角色返回设备路径或索引"""
+    link = "/dev/cam_%s" % role
+    if os.path.exists(link):
+        return link
+
+    conf = load_conf()
+    v = conf.get(role)
+    if v:
+        return v
+
+    env = os.environ.get("CAM_%s" % role.upper())
+    if env:
+        return env
+
+    return DEFAULT_INDEX.get(role, 0)
+
+
+# ---------------------------------------------------------------- 相机参数
+def _clamp(name, val):
+    lo, hi = CTRL_RANGE.get(name, (-10 ** 6, 10 ** 6))
+    return max(lo, min(hi, int(val)))
+
+
+def _v4l2(dev, ctrls, quiet=True):
+    if not ctrls:
+        return True
+    cmd = ["v4l2-ctl", "-d", str(dev), "--set-ctrl=" + ",".join(
+        "%s=%d" % (k, v) for k, v in ctrls.items())]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        if r.returncode != 0 and not quiet:
+            print("  ! %s" % (r.stderr.strip() or r.stdout.strip()))
+        return r.returncode == 0
+    except Exception as e:
+        if not quiet:
+            print("  ! v4l2-ctl 失败: %s" % e)
+        return False
+
+
+def apply_profile(dev, preset, verbose=False):
+    """先关自动项，再写手动值（顺序不能反）"""
+    if not preset:
+        return True
+    auto = {
+        "white_balance_automatic": 1 if preset.get("auto_wb") else 0,
+        "auto_exposure": 1 if not preset.get("auto_exposure") else 3,
+    }
+    _v4l2(dev, auto)
+
+    manual = {}
+    if not preset.get("auto_wb") and preset.get("wb_temp") is not None:
+        manual["white_balance_temperature"] = _clamp(
+            "white_balance_temperature", preset["wb_temp"])
+    if not preset.get("auto_exposure") and preset.get("exposure") is not None:
+        manual["exposure_time_absolute"] = _clamp(
+            "exposure_time_absolute", preset["exposure"])
+
+    for key, ctrl in (("brightness", "brightness"),
+                      ("contrast", "contrast"),
+                      ("saturation", "saturation"),
+                      ("gamma", "gamma"),
+                      ("sharpness", "sharpness"),
+                      ("backlight", "backlight_compensation"),
+                      ("power_line", "power_line_frequency")):
+        if key in preset and preset[key] is not None:
+            manual[ctrl] = _clamp(ctrl, preset[key])
+
+    ok = _v4l2(dev, manual)
+    if verbose:
+        for k, v in manual.items():
+            print("  %-28s = %d" % (k, v))
+        print("  %s" % ("✓ 已写入" if ok else "⚠ 部分参数未生效"))
+    return ok
+
+
+def print_controls(dev):
+    try:
+        r = subprocess.run(["v4l2-ctl", "-d", str(dev), "--list-ctrls"],
+                           capture_output=True, text=True, timeout=5)
+    except Exception as e:
+        print("读取失败: %s" % e)
+        return
+    keep = ("brightness", "contrast", "saturation", "gamma", "sharpness",
+            "white_balance_automatic", "white_balance_temperature",
+            "auto_exposure", "exposure_time_absolute",
+            "power_line_frequency", "backlight_compensation")
+    for line in r.stdout.splitlines():
+        s = line.strip()
+        if any(s.startswith(k) for k in keep):
+            print("  " + s)

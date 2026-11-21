@@ -108,15 +108,29 @@ def decode_any(img, engine="auto", budget_ms=500):
                   "ms": (time.time() - t0) * 1000.0, "qr_px": 0}
 
 
-def apply_camera_profile(src, name, settle):
-    """给扫码套相机档位（对比度优先），并等自动曝光收敛"""
+# 扫码相机的专用档位（从 webcam 搬过来的：扫码只看对比度，不看颜色）
+QR_PROFILE = dict(
+    auto_exposure=True,     # 自动曝光
+    exposure=250,
+    auto_wb=True,           # 自动白平衡
+    wb_temp=6500,
+    power_line=1,           # 50Hz 抗频闪
+    backlight=0,
+    brightness=4,           # 稍微提亮，让黑白对比更硬
+    contrast=62,            # 对比度拉高
+    saturation=55,          # 降饱和，避免彩边干扰解码
+    gamma=320,
+    sharpness=75,           # 锐一点，模块边界更清楚
+)
+
+
+def apply_camera_profile(dev, profile_name="qr"):
+    """给扫码相机套参数（实现统一在 camera_conf）"""
     try:
-        from webcam import CAMERA_PROFILES, apply_camera_preset
-        if name in CAMERA_PROFILES:
-            apply_camera_preset("/dev/video%d" % src, CAMERA_PROFILES[name],
-                                verbose=False)
+        from camera_conf import apply_profile
+        apply_profile(dev, QR_PROFILE, verbose=False)
     except Exception as e:
-        print("套用相机档位失败（用当前参数继续）: %s" % e)
+        print("套用扫码相机档位失败（用当前参数继续）: %s" % e)
 
 
 def _discard_frames(cap, n):
@@ -193,16 +207,18 @@ def process_image(path, out_path, hfov, stop_dist, engine="auto", budget_ms=500)
 
 
 def run_camera(args):
-    cap = cv2.VideoCapture(args.src)
+    cap = cv2.VideoCapture(args.src, cv2.CAP_V4L2)
     if not cap.isOpened():
-        print("摄像头打不开: src=%d" % args.src)
-        print("试试 --src 1 或 2，或者先拍张照片用 --image 测")
+        print("摄像头打不开: %s" % args.src)
+        print("用 python3 cam_devices.py --list 看当前插着哪几台")
+        print("或者先拍张照片用 --image 测")
         return None
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
 
     if not args.no_preset:
-        apply_camera_profile(args.src, args.profile, args.settle)
+        apply_camera_profile(args.src, args.profile)
         _discard_frames(cap, args.settle)
 
     r = QRReader()
@@ -289,7 +305,8 @@ def run_camera(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=int, default=0)
+    ap.add_argument("--src", default=None,
+                    help="扫码相机设备（默认按角色 qr 自动取）")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--hfov", type=float, default=92.0)
@@ -303,11 +320,17 @@ def main():
                     help="auto=先定位再放大（默认）；classic=老链路")
     ap.add_argument("--budget-ms", type=int, default=500,
                     help="单帧解码预算(毫秒)，默认 500")
-    ap.add_argument("--profile", default="qr", help="相机档位（qr/color/main）")
     ap.add_argument("--settle", type=int, default=40,
                     help="开相机后丢多少帧等自动曝光收敛")
     ap.add_argument("--no-preset", action="store_true", help="不改相机参数")
     args = ap.parse_args()
+
+    if args.src is None:
+        try:
+            from camera_conf import device_for
+            args.src = device_for("qr")
+        except Exception:
+            args.src = 1
 
     if args.image:
         process_image(args.image, args.save, args.hfov, args.stop_dist,

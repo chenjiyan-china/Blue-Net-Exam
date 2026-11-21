@@ -33,3 +33,6 @@ Thumbs.db
 # 标定（含现场参数，按需提交）
 calib.json
 homography_*.json
+
+# ����󶨣�ÿ̨������ͬ������⣩
+cameras.json

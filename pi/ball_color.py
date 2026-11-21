@@ -273,7 +273,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=int, default=0)
+    ap.add_argument("--src", default=None,
+                    help="颜色相机设备（默认按角色 color 自动取）")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--min-area", type=int, default=MIN_AREA_DEFAULT)
@@ -317,9 +318,17 @@ def main():
             print("标注图: %s" % args.out)
         return
 
+    if args.src is None:
+        try:
+            from camera_conf import device_for
+            args.src = device_for("color")
+        except Exception:
+            args.src = 0
+
     cap = cv2.VideoCapture(args.src, cv2.CAP_V4L2)
     if not cap.isOpened():
-        print("摄像头打不开: src=%d" % args.src)
+        print("摄像头打不开: %s" % args.src)
+        print("  用 python3 cam_devices.py --list 看当前插着哪几台")
         return
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
@@ -330,8 +339,9 @@ def main():
     if not args.no_preset:
         try:
             from webcam import CAMERA_PROFILES, apply_camera_preset
+            dev = args.src if isinstance(args.src, str) else "/dev/video%s" % args.src
             if args.profile in CAMERA_PROFILES:
-                apply_camera_preset("/dev/video0", CAMERA_PROFILES[args.profile],
+                apply_camera_preset(dev, CAMERA_PROFILES[args.profile],
                                     verbose=False)
         except Exception as e:
             print("套用相机档位失败（继续用当前参数）: %s" % e)

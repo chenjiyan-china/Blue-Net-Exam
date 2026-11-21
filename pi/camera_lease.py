@@ -32,6 +32,25 @@ DEFAULT_SETTLE = 40
 DEFAULT_IDLE = 15.0
 
 
+def _profile_dict(name):
+    """按名字找档位：先颜色/预览（webcam），再扫码（qr_scan）"""
+    if isinstance(name, dict):
+        return name
+    try:
+        from webcam import CAMERA_PROFILES
+        if name in CAMERA_PROFILES:
+            return CAMERA_PROFILES[name]
+    except Exception:
+        pass
+    try:
+        from qr_scan import QR_PROFILE
+        if name == "qr":
+            return QR_PROFILE
+    except Exception:
+        pass
+    return None
+
+
 class LeaseHandle:
     """任务侧句柄：read() 拿最新帧，release() 只续期"""
 
@@ -83,10 +102,10 @@ class CameraLease:
 
     def _apply_profile(self):
         try:
-            from webcam import CAMERA_PROFILES, apply_camera_preset
-            p = CAMERA_PROFILES.get(self.profile)
-            if p:
-                apply_camera_preset(self.dev, p, verbose=False)
+            from camera_conf import apply_profile
+            preset = _profile_dict(self.profile)
+            if preset:
+                apply_profile(self.dev, preset, verbose=False)
         except Exception as e:
             if self.verbose:
                 print("[租约] 套档位失败:", e)

@@ -218,7 +218,10 @@ def main():
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--lease", action="store_true",
                     help="启用相机租约（PREP 预热 + 热流复用）")
-    ap.add_argument("--cam-dev", default="/dev/video0")
+    ap.add_argument("--cam-dev", default=None,
+                    help="相机设备（默认按 --cam-role 从 camera_conf 取）")
+    ap.add_argument("--cam-role", default="color", choices=["color", "qr"],
+                    help="用哪台相机做识别")
     ap.add_argument("--profile", default="color", help="相机档位 main/color/qr")
     args = ap.parse_args()
 
@@ -232,7 +235,15 @@ def main():
     lease = None
     if args.lease:
         from camera_lease import CameraLease
-        lease = CameraLease(args.cam_dev, profile=args.profile, verbose=True)
+        cam_dev = args.cam_dev
+        if cam_dev is None:
+            try:
+                from camera_conf import device_for
+                cam_dev = device_for(args.cam_role)
+            except Exception:
+                cam_dev = "/dev/video0"
+        lease = CameraLease(cam_dev, profile=args.profile, verbose=True)
+        print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
 
     link = SerialLink(SerialTransport(args.port, 115200))
     ctrl = PiController(link, CameraStub(), detect_stub,

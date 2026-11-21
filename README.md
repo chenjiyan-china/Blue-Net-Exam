@@ -70,7 +70,49 @@ python sim/test_vision.py
 
 ---
 
-## 串口协议 v1.1 摘要
+## 两台相机：颜色相机 / 扫码相机
+
+车上装了**两台同型号 USB 相机**，各管一件事：
+
+| 角色 | 用途 | 档位 |
+|---|---|---|
+| `color` | 色球识别、预览 | `webcam.py::PROFILES["color"]`（饱和度 100） |
+| `qr` | 二维码解码 | `qr_scan.py::QR_PROFILE`（对比度 62、饱和度 55） |
+
+**设备编号会随插拔顺序变**，所以不要写死 `video0`。按下面顺序找设备：
+
+1. `/dev/cam_color` `/dev/cam_qr`（udev 按 USB 口生成的稳定链接，最可靠）
+2. 仓库里的 `cameras.json`
+3. 环境变量 `CAM_COLOR` / `CAM_QR`
+4. 默认 `color=0` / `qr=1`
+
+### 第一次插上第二台相机后，做一次绑定
+
+```bash
+cd ~/projects/car/pi
+python3 cam_devices.py --list        # 看两台分别在哪个 USB 口
+python3 cam_devices.py --check       # 确认两台都能出图
+python3 cam_devices.py --set color 0 # 颜色相机绑到第 0 台
+python3 cam_devices.py --set qr 1    # 扫码相机绑到第 1 台
+```
+
+绑定结果写进 `cameras.json`，之后各脚本按角色自动取设备：
+
+```bash
+python3 webcam.py --role color       # 预览颜色相机
+python3 webcam.py --role qr          # 预览扫码相机
+python3 ball_color.py                # 自动用 color
+python3 qr_scan.py                   # 自动用 qr
+```
+
+### 想更稳：用 udev 固定名字
+
+`pi/99-cam-roles.rules` 里有模板，把两台相机的 USB 口填进去，装到 `/etc/udev/rules.d/`，
+以后插拔都不会认错。
+
+---
+
+## 串口协议 v1.2 摘要
 
 ```
 $TYPE,seq,arg1,arg2,*CC\r\n      CC = '$' 与 '*' 之间所有字符的 XOR
@@ -78,8 +120,8 @@ $TYPE,seq,arg1,arg2,*CC\r\n      CC = '$' 与 '*' 之间所有字符的 XOR
 
 | 方向 | 消息 |
 |---|---|
-| Pi → 板 | `TASK`（扫码结果）、`TGT`、`GRAB x,y,z,color`、`PASS`、`HALT`、`RESUME`、`ALIGN` |
-| 板 → Pi | `STOP`、`ARRIVED`、`HALTED`、`DONE`、`ACK`、`NAK` |
+| Pi → 板 | `TASK`（扫码结果）、`TGT`、`RSP`（多点结果）、`GRAB`、`PASS`、`PLACE`、`HALT`、`RESUME`、`ALIGN` |
+| 板 → Pi | `STOP`、`ARRIVED`、`PREP`（预热相机）、`HALTED`、`DONE`、`ACK`、`NAK` |
 
 - 115200 8N1，3.3V TTL，**必须共地**
 - 走 USB 转串口（`/dev/ttyUSB0` 或 `/dev/ttyACM0`）
