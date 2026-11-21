@@ -25,7 +25,8 @@ dist/
 *.zip
 
 # ç¼–è¾‘å™¨
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .idea/
 .DS_Store
 Thumbs.db
@@ -34,5 +35,5 @@ Thumbs.db
 calib.json
 homography_*.json
 
-# Ïà»ú°ó¶¨£¨Ã¿Ì¨»úÆ÷²»Í¬£¬±ğÈë¿â£©
+# ç›¸æœºç»‘å®šï¼ˆæ¯å°æœºå™¨ä¸åŒï¼Œåˆ«å…¥åº“ï¼‰
 cameras.json

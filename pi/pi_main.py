@@ -9,10 +9,18 @@
     python pi_main.py --demo
 """
 import argparse
+import os
 import sys
 import time
 
 from serial_link import SerialLink, SerialTransport, make_fake_pair
+
+# 演示用的控制板模拟器在 ../sim 下，把路径加进来，
+# 否则 `python pi_main.py --demo` 会报 No module named 'stm32_sim'
+_SIM_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sim"))
+if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
+    sys.path.insert(0, _SIM_DIR)
 
 
 # ---------------- 视觉接口 ----------------
@@ -161,7 +169,12 @@ def pixel_to_mm(cx, cy):
 
 # ---------------- 演示 ----------------
 def demo():
-    from stm32_sim import McuSim
+    try:
+        from stm32_sim import McuSim
+    except ImportError:
+        print("找不到 stm32_sim（应该在 car/sim/ 下）")
+        print("检查目录结构，或直接 cd 到 sim/ 里跑 test_protocol.py")
+        return
 
     a, b = make_fake_pair()
     pi = SerialLink(a, ack_timeout=0.2)

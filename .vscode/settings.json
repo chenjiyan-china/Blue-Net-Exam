@@ -1,0 +1,13 @@
+{
+  // 树莓派上的解释器路径
+  "python.defaultInterpreterPath": "/home/pi/projects/hello/.venv/bin/python",
+  // 让编辑器能解析 pi/ 和 sim/ 下的模块（pi_main.py 的 demo 要用 stm32_sim）
+  "python.analysis.extraPaths": [
+    "pi",
+    "sim"
+  ],
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportMissingImports": "warning"
+  },
+  "files.encoding": "utf8"
+}
