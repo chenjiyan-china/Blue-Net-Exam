@@ -90,19 +90,40 @@ python sim/test_vision.py
 
 ```bash
 cd ~/projects/car/pi
-python3 cam_devices.py --list        # 看两台分别在哪个 USB 口
-python3 cam_devices.py --check       # 确认两台都能出图
-python3 cam_devices.py --set color 0 # 颜色相机绑到第 0 台
-python3 cam_devices.py --set qr 1    # 扫码相机绑到第 1 台
+python3 cam_devices.py --map        # 向导：一次只插一台，自动记下 USB 口
 ```
 
-绑定结果写进 `cameras.json`，之后各脚本按角色自动取设备：
+向导会依次让你只插颜色相机、只插扫码相机，然后**按 USB 口**写进 `cameras.json`
+（插拔顺序变了也不会认错）：
+
+```json
+{
+  "color": {"port": "1-1.1"},
+  "qr":    {"port": "1-1.3"}
+}
+```
+
+也可以手工绑：
 
 ```bash
-python3 webcam.py --role color       # 预览颜色相机
-python3 webcam.py --role qr          # 预览扫码相机
-python3 ball_color.py                # 自动用 color
-python3 qr_scan.py                   # 自动用 qr
+python3 cam_devices.py --list        # 看两台分别在哪个 USB 口
+python3 cam_devices.py --set color 0 # 颜色相机绑到第 0 台
+python3 cam_devices.py --set qr 1    # 扫码相机绑到第 1 台
+python3 cam_devices.py --check       # 确认两台都能出图
+```
+
+### 两个预览可以同时开
+
+```bash
+python3 webcam.py            # 颜色相机  :8080
+python3 webcam_qr.py         # 二维码相机 :8081
+```
+
+各脚本按角色自动取设备：
+
+```bash
+python3 ball_color.py        # 自动用 color
+python3 qr_scan.py           # 自动用 qr
 ```
 
 ### 想更稳：用 udev 固定名字

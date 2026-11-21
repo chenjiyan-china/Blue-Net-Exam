@@ -327,8 +327,12 @@ def main():
 
     if args.src is None:
         try:
-            from camera_conf import device_for
+            from camera_conf import device_for, role_hint
             args.src = device_for("qr")
+            if args.src is None:
+                print(role_hint("qr"))
+                print("插好扫码相机后先跑一次: python3 cam_devices.py --map")
+                return
         except Exception:
             args.src = 1
 

@@ -264,8 +264,12 @@ def main():
     args = ap.parse_args()
 
     # 设备：显式 --dev/--src 优先，否则按角色从 camera_conf 取
-    from camera_conf import device_for
+    from camera_conf import device_for, role_hint
     dev = args.dev if args.dev is not None else device_for(args.role)
+    if dev is None:
+        print(role_hint(args.role))
+        print("插好相机后先跑一次: python3 cam_devices.py --map")
+        return
     src = args.src if args.src is not None else dev
 
     if args.print_ctrl:
@@ -306,19 +310,25 @@ def main():
             print("已丢弃 %d 帧等待自动曝光/白平衡收敛（%.2fs）"
                   % (args.settle, time.time() - t0))
 
+    serve_capture(cap, args.port, args.fps, args.flip, args.quality,
+                  title="%s 相机" % args.role)
+
+
+def serve_capture(cap, port, fps, flip, quality, title="摄像头"):
+    """把已经打开的相机跑成网页直播（阻塞到 Ctrl+C）"""
     t = threading.Thread(target=capture_loop,
-                         args=(cap, args.quality, args.fps, args.flip),
+                         args=(cap, quality, fps, flip),
                          daemon=True)
     t.start()
 
-    srv = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     ips = local_ips()
     print("=" * 52)
-    print(" 摄像头直播已启动")
+    print(" %s 直播已启动" % title)
     for ip in ips:
-        print("   http://%s:%d" % (ip, args.port))
+        print("   http://%s:%d" % (ip, port))
     if not ips:
-        print("   http://<树莓派IP>:%d" % args.port)
+        print("   http://<树莓派IP>:%d" % port)
     print(" Ctrl+C 退出")
     print("=" * 52)
     try:

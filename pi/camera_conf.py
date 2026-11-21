@@ -69,8 +69,10 @@ def scan(include_all=False):
         if not is_usb and not include_all:
             continue
         port = os.path.basename(dev_link).split(":")[0]
+        # USB2 口 480M，USB3 口 5000M —— 帮用户认物理口
+        speed = _read(os.path.join(os.path.dirname(dev_link), "speed"))
         out.append({"node": node, "name": name, "port": port,
-                    "usb": dev_link, "is_usb": is_usb})
+                    "speed": speed, "usb": dev_link, "is_usb": is_usb})
     return out
 
 
@@ -89,21 +91,52 @@ def save_conf(conf):
 
 
 def device_for(role):
-    """按角色返回设备路径或索引"""
+    """按角色返回设备
+
+    优先级：udev 链接 → cameras.json（port/node/index）→ 环境变量 → 默认索引
+    配了 port 但那个口没插设备时返回 None（宁可报错，也不要开错相机）。
+    """
     link = "/dev/cam_%s" % role
     if os.path.exists(link):
         return link
 
-    conf = load_conf()
-    v = conf.get(role)
-    if v:
-        return v
+    conf = load_conf().get(role)
+    if conf:
+        if isinstance(conf, dict):
+            if conf.get("port"):
+                for c in scan():
+                    if c["port"] == conf["port"]:
+                        return c["node"]
+                return None                 # 口对了但没插
+            if conf.get("node"):
+                return conf["node"]
+        elif isinstance(conf, str):
+            if conf.startswith("/dev/"):
+                return conf
+            if conf.isdigit():
+                return int(conf)
+        elif isinstance(conf, int):
+            return conf
 
     env = os.environ.get("CAM_%s" % role.upper())
     if env:
         return env
 
     return DEFAULT_INDEX.get(role, 0)
+
+
+def role_hint(role):
+    """给用户看的说明：这个角色应该插在哪"""
+    conf = load_conf().get(role)
+    if isinstance(conf, dict) and conf.get("port"):
+        return "%s 相机应插在 USB 口 %s（cameras.json 里绑定的）" % (role, conf["port"])
+    return "没找到 %s 相机；先用 python3 cam_devices.py --map 绑定一次" % role
+
+
+def bind_port(role, port):
+    conf = load_conf()
+    conf[role] = {"port": port}
+    return save_conf(conf)
 
 
 # ---------------------------------------------------------------- 相机参数
