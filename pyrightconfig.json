@@ -1,0 +1,18 @@
+{
+  // Pyright / Pylance 的工程配置：让编辑器按 pi/ 和 sim/ 两个根去找模块
+  // 这样 pi_main.py 里的 `from serial_link import ...`、demo 里的
+  // `from stm32_sim import ...` 都能解析到。
+  "include": [
+    "pi",
+    "sim",
+    "demo"
+  ],
+  "extraPaths": [
+    "pi",
+    "sim",
+    "demo"
+  ],
+  "pythonVersion": "3.11",
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning"
+}

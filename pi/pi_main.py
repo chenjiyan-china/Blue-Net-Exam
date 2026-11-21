@@ -170,7 +170,9 @@ def pixel_to_mm(cx, cy):
 # ---------------- 演示 ----------------
 def demo():
     try:
-        from stm32_sim import McuSim
+        # 这个模块在 ../sim 下（运行时已把该目录加进 sys.path，见文件顶部）。
+        # 静态检查器按"同目录"找当然找不到，所以显式忽略这条导入告警。
+        from stm32_sim import McuSim  # type: ignore[import-not-found]
     except ImportError:
         print("找不到 stm32_sim（应该在 car/sim/ 下）")
         print("检查目录结构，或直接 cd 到 sim/ 里跑 test_protocol.py")
