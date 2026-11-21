@@ -16,11 +16,35 @@ import time
 from serial_link import SerialLink, SerialTransport, make_fake_pair
 
 
+def parse_result(m):
+    """解析 RSP 帧 → dict(req_seq, ver, code, items=[(color,x,y,z,conf)])
+
+    RSP 字段: req_seq, ver, code, count, [color,x,y,z,conf] × count
+    """
+    try:
+        req = int(m.field(0))
+        ver = int(m.field(1))
+        code = m.field(2)
+        n = int(m.field(3))
+        rest = m.fields[4:]
+        if len(rest) < n * 5:
+            return None
+        items = []
+        for i in range(n):
+            c, x, y, z, conf = rest[i * 5:i * 5 + 5]
+            items.append((c, int(x) / 10.0, int(y) / 10.0,
+                          int(z) / 10.0, int(conf)))
+        return {"req_seq": req, "ver": ver, "code": code, "items": items}
+    except (TypeError, ValueError):
+        return None
+
+
 class McuSim:
     def __init__(self, transport, verbose=True):
         self.link = SerialLink(transport)
         self.verbose = verbose
         self.received = []
+        self.results = []           # 解析后的 RSP 结果
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
         self._thread = None
@@ -47,6 +71,14 @@ class McuSim:
                 if m.type not in ("ACK", "NAK"):
                     self.link.ack(m.seq)
                 self.received.append(m)
+                if m.type == "RSP":
+                    r = parse_result(m)
+                    if r is not None:
+                        self.results.append(r)
+                        if self.verbose:
+                            print("[MCU] RSP req=%s code=%s 目标 %d 个: %s"
+                                  % (r["req_seq"], r["code"], len(r["items"]),
+                                     r["items"]))
                 if self.verbose:
                     print("[MCU] 收到 %-6s seq=%-3s %s"
                           % (m.type, m.seq, ",".join(m.fields)))
@@ -70,6 +102,10 @@ class McuSim:
 
     def done(self, result="OK"):
         return self.send("DONE", result)
+
+    def prep(self, cam="M", uses=1, profile="main"):
+        """预热相机（板子应在车移动空档提前发）"""
+        return self.send("PREP", cam, uses, profile)
 
 
 def main():

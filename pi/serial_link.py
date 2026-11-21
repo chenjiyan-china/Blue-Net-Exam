@@ -11,13 +11,19 @@
     for msg in link.poll():
         print(msg.type, msg.seq, msg.fields)
 """
+import threading
 import time
+from collections import OrderedDict
 
 # ---------------- 帧编解码 ----------------
 
 START = "$"
 END = "\r\n"
 MAX_LEN = 128
+PROTO_VER = 1
+
+# 结果码（RSP 帧的 code 字段）
+RSP_CODES = ("OK", "PARTIAL", "EMPTY", "TIMEOUT", "CAM", "ABORT")
 
 
 def checksum(payload: bytes) -> int:
@@ -35,6 +41,37 @@ def build_frame(mtype, seq, fields=()):
     body = ",".join(parts)
     cs = checksum(body.encode("ascii"))
     return ("$%s*%02X%s" % (body, cs, END)).encode("ascii")
+
+
+def clamp_int(v, lo=-32768, hi=32767):
+    """浮点/字符串 → 夹取后的整数（串口不允许 NaN/超范围）"""
+    try:
+        v = int(round(float(v)))
+    except (TypeError, ValueError):
+        return 0
+    return max(lo, min(hi, v))
+
+
+def build_result_fields(req_seq, code, items, ver=PROTO_VER):
+    """RSP 多点结果帧的字段
+
+    帧: $RSP,<seq>,<req_seq>,<ver>,<code>,<count>,<color>,<x>,<y>,<z>,<conf>...
+
+    items: [(color, x_mm, y_mm, z_mm[, conf])]；坐标按 0.1mm 整数打包
+    """
+    if code not in RSP_CODES:
+        raise ValueError("未知结果码: %s" % code)
+    items = list(items or [])
+    out = [clamp_int(req_seq, 0, 99999), ver, code, len(items)]
+    for it in items:
+        color = str(it[0])
+        x = it[1] if len(it) > 1 else 0
+        y = it[2] if len(it) > 2 else 0
+        z = it[3] if len(it) > 3 else 0
+        conf = it[4] if len(it) > 4 else 100
+        out += [color, clamp_int(x * 10), clamp_int(y * 10),
+                clamp_int(z * 10), clamp_int(conf, 0, 100)]
+    return out
 
 
 class Message:
@@ -141,12 +178,13 @@ class SerialLink:
     """收发封装：自动分帧、校验、ACK 重传、心跳"""
 
     def __init__(self, transport, ack_timeout=0.2, retries=3,
-                 hb_period=0.5, dead_timeout=1.5):
+                 hb_period=0.5, dead_timeout=1.5, dedup_size=64):
         self.tr = transport
         self.ack_timeout = ack_timeout
         self.retries = retries
         self.hb_period = hb_period
         self.dead_timeout = dead_timeout
+        self.dedup_size = dedup_size
 
         self.buf = bytearray()
         self.seq = 0
@@ -154,8 +192,17 @@ class SerialLink:
         self.last_hb = 0.0
         self._pending = []
 
+        # 心跳线程：绝不和 send_reliable 的阻塞绑在一起
+        self._tx_lock = threading.Lock()
+        self._hb_thread = None
+        self._hb_stop = threading.Event()
+
+        # 去重表：重传的帧只 ACK、不重复执行
+        self._seen = OrderedDict()
+        self.dedup_hits = 0
+
         self.stats = {"tx": 0, "rx": 0, "crc_err": 0,
-                      "timeout": 0, "retry": 0}
+                      "timeout": 0, "retry": 0, "dup": 0, "resync": 0}
 
     # ---------- 底层 ----------
     def _next_seq(self):
@@ -179,6 +226,12 @@ class SerialLink:
                 break
             line = bytes(self.buf[:idx + 1])
             del self.buf[:idx + 1]
+
+            # 重同步：行里出现第二个 '$' 说明前面是垃圾，从最后一个 '$' 重解
+            if line.count(b"$") > 1:
+                line = line[line.rfind(b"$"):]
+                self.stats["resync"] += 1
+
             if len(line) > MAX_LEN:
                 continue
             msg = parse_line(line)
@@ -188,20 +241,44 @@ class SerialLink:
                 continue
             self.stats["rx"] += 1
             self.last_rx = time.time()
-            if msg.type not in ("HB", "ACK", "NAK"):
-                out.append(msg)
+            if msg.type in ("HB", "ACK", "NAK"):
+                continue
+            # 重传的帧：回 ACK 让对端停止重发，但不再交给业务层
+            if self._is_dup(msg):
+                self.stats["dup"] += 1
+                self.ack(msg.seq)
+                continue
+            out.append(msg)
 
         if self._pending:
             out = self._pending + out
             self._pending = []
         return out
 
+    def _is_dup(self, msg):
+        key = (msg.type, msg.seq)
+        if key in self._seen:
+            return True
+        self._seen[key] = True
+        while len(self._seen) > self.dedup_size:
+            self._seen.popitem(last=False)
+        return False
+
+    def clear_dedup(self):
+        self._seen.clear()
+
     # ---------- 发送 ----------
     def send(self, mtype, *fields):
         seq = self._next_seq()
-        self.tr.write(build_frame(mtype, seq, fields))
-        self.stats["tx"] += 1
+        with self._tx_lock:
+            self.tr.write(build_frame(mtype, seq, fields))
+            self.stats["tx"] += 1
         return seq
+
+    def send_result(self, req_seq, code, items):
+        """发 RSP 多点结果帧（带请求号，板子能对上号）"""
+        fields = build_result_fields(req_seq, code, items)
+        return self.send_reliable("RSP", *fields)
 
     def wait_ack(self, seq, timeout=None):
         """等 ACK；True=收到，False=超时，None=收到 NAK"""
@@ -250,8 +327,36 @@ class SerialLink:
             self.send("HB")
             self.last_hb = now
 
+    def start_heartbeat(self):
+        """心跳独立线程：send_reliable 阻塞 800ms 时也不会停发"""
+        if self._hb_thread is not None:
+            return
+        self._hb_stop.clear()
+
+        def loop():
+            while not self._hb_stop.is_set():
+                try:
+                    self.heartbeat()
+                except Exception:
+                    pass
+                self._hb_stop.wait(0.05)
+
+        self._hb_thread = threading.Thread(target=loop, daemon=True,
+                                           name="hb")
+        self._hb_thread.start()
+
+    def stop_heartbeat(self):
+        self._hb_stop.set()
+        if self._hb_thread is not None:
+            self._hb_thread.join(timeout=0.3)
+            self._hb_thread = None
+
     def link_alive(self):
         return (time.time() - self.last_rx) < self.dead_timeout
 
     def ack(self, seq):
         self.send("ACK", seq)
+
+    def nak(self, seq, reason="ERR"):
+        """明确拒绝（目前 Pi 侧不用，留给板子/调试）"""
+        self.send("NAK", seq, reason)

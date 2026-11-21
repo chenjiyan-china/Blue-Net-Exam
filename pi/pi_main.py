@@ -35,9 +35,10 @@ def detect_stub(frame):
 # ---------------- 主控 ----------------
 class PiController:
     def __init__(self, link, camera, detect, target=("R", "F"),
-                 verbose=True):
+                 verbose=True, lease=None):
         self.link = link
         self.camera = camera
+        self.lease = lease
         self.detect = detect
         self.target_color = target[0]
         self.target_shape = target[1]
@@ -62,6 +63,20 @@ class PiController:
     def on_message(self, m):
         self.log("收到 %-7s seq=%-3s %s" % (m.type, m.seq, ",".join(m.fields)))
 
+        if m.type == "PREP":
+            # 预热相机：不阻塞，任务来了直接用热流
+            cam = m.field(0, "M")
+            uses = m.field(1, "1")
+            prof = m.field(2, "main")
+            try:
+                uses = int(uses)
+            except ValueError:
+                uses = 1
+            self.log("预热相机 cam=%s uses=%d profile=%s" % (cam, uses, prof))
+            if self.lease is not None:
+                self.lease.warm(uses=uses, profile=prof)
+            return
+
         if m.type == "ARRIVED":
             self.state = "MOVING"
             ok, _ = self.link.send_reliable("TGT", self.target_color,
@@ -83,35 +98,50 @@ class PiController:
                 self.task_fail += 1
                 self.state = "IDLE"
 
+    def _grab(self):
+        """取一帧：有租约就走热流（省 1.5s 开相机时间），否则用传进来的相机"""
+        if self.lease is not None:
+            h = self.lease.acquire(wait_s=1.5)
+            if h is None:
+                self.log("租约没就绪，回退到直连相机")
+                return self.camera.grab() if self.camera else None
+            ok, frame = h.read()
+            h.release()
+            return frame if ok else None
+        return self.camera.grab() if self.camera else None
+
     def on_stop(self, idx):
-        """圆盘停稳：拍一帧 -> 判定 -> GRAB / PASS"""
+        """圆盘停稳：拍一帧 -> 判定 -> RSP 多点结果帧"""
         self.state = "DETECT"
-        frame = self.camera.grab()
-        det = self.detect(frame)
+        frame = self._grab()
+        det = self.detect(frame) if frame is not None else None
+        req = int(idx) if str(idx).isdigit() else 0
 
         if det is None:
-            self.log("工位 %s：没检测到物体 -> PASS" % idx)
-            self.link.send_reliable("PASS")
+            self.log("工位 %s：没检测到物体 -> RSP EMPTY" % idx)
+            self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
 
         color, shape, cx, cy = det
+        x, y = pixel_to_mm(cx, cy)
+
         if color != self.target_color:
-            self.log("工位 %s：看到 %s/%s，不是目标 -> PASS"
+            # 看到了但不是目标：如实上报，判定交给板子
+            self.log("工位 %s：看到 %s/%s，不是目标 -> RSP OK(1 项, conf=0)"
                      % (idx, color, shape))
-            self.link.send_reliable("PASS")
+            self.link.send_result(req, "OK", [(color, x, y, 30.0, 0)])
             self.state = "WAIT_STOP"
             return
 
-        x, y = pixel_to_mm(cx, cy)
-        self.log("工位 %s：命中 %s/%s -> GRAB (%.1f, %.1f)"
-                 % (idx, color, shape, x, y))
-        ok, _ = self.link.send_reliable("GRAB", "%.1f" % x, "%.1f" % y,
-                                        "30.0", color)
+        self.log("工位 %s：命中 %s/%s -> RSP (%.1f, %.1f)" %
+                 (idx, color, shape, x, y))
+        ok, _ = self.link.send_result(req, "OK", [(color, x, y, 30.0, 100)])
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
     def run(self, duration=None):
         t0 = time.time()
+        self.link.start_heartbeat()      # 心跳独立线程
         try:
             while True:
                 self.step()
@@ -119,6 +149,8 @@ class PiController:
                     break
         except KeyboardInterrupt:
             pass
+        finally:
+            self.link.stop_heartbeat()
 
 
 # ---------------- 坐标转换（占位）----------------
@@ -156,6 +188,9 @@ def demo():
     # 1) 小车到位
     mcu.arrived()
     pump()
+    # 1.5) 提前预热相机（模拟板子在移动空档发 PREP）
+    mcu.prep("M", 2, "color")
+    pump(0.2)
     # 2) 圆盘停：工位1 是红圆台 -> 应该抓
     mcu.stop_disc(1)
     pump(0.6)
@@ -181,6 +216,10 @@ def main():
     ap.add_argument("--target", default="R")
     ap.add_argument("--shape", default="F")
     ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--lease", action="store_true",
+                    help="启用相机租约（PREP 预热 + 热流复用）")
+    ap.add_argument("--cam-dev", default="/dev/video0")
+    ap.add_argument("--profile", default="color", help="相机档位 main/color/qr")
     args = ap.parse_args()
 
     if args.demo:
@@ -190,10 +229,16 @@ def main():
     if not args.port:
         ap.error("需要串口设备，或使用 --demo")
 
+    lease = None
+    if args.lease:
+        from camera_lease import CameraLease
+        lease = CameraLease(args.cam_dev, profile=args.profile, verbose=True)
+
     link = SerialLink(SerialTransport(args.port, 115200))
     ctrl = PiController(link, CameraStub(), detect_stub,
-                        target=(args.target, args.shape))
-    print("主控启动，目标 %s/%s" % (args.target, args.shape))
+                        target=(args.target, args.shape), lease=lease)
+    print("主控启动，目标 %s/%s，租约 %s"
+          % (args.target, args.shape, "开" if lease else "关"))
     ctrl.run()
 
 

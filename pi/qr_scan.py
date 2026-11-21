@@ -85,6 +85,45 @@ class QRReader:
         return None, None
 
 
+def decode_any(img, engine="auto", budget_ms=500):
+    """统一解码入口：auto（先定位再放大）/ classic（老链路）
+
+    返回 (data|None, info)；info 里带 stage / ms / qr_px
+    """
+    if engine == "auto":
+        try:
+            from qr_auto import decode_frame
+            data, info = decode_frame(img, max_ms=budget_ms)
+            if data:
+                return data, info
+        except Exception as e:
+            info = {"stage": "auto-error: %s" % e, "ms": 0.0, "qr_px": 0}
+
+    r = QRReader()
+    t0 = time.time()
+    data, _ = r.decode(img)
+    if data is None:
+        data, _ = r.decode_multi(img)
+    return data, {"stage": "classic" if data else "classic-miss",
+                  "ms": (time.time() - t0) * 1000.0, "qr_px": 0}
+
+
+def apply_camera_profile(src, name, settle):
+    """给扫码套相机档位（对比度优先），并等自动曝光收敛"""
+    try:
+        from webcam import CAMERA_PROFILES, apply_camera_preset
+        if name in CAMERA_PROFILES:
+            apply_camera_preset("/dev/video%d" % src, CAMERA_PROFILES[name],
+                                verbose=False)
+    except Exception as e:
+        print("套用相机档位失败（用当前参数继续）: %s" % e)
+
+
+def _discard_frames(cap, n):
+    for _ in range(max(int(n), 0)):
+        cap.read()
+
+
 def est_distance(ratio, hfov_deg):
     """根据二维码宽度占画面的比例估算距离（米）"""
     if ratio <= 1e-6:
@@ -114,16 +153,17 @@ def draw(frame, pts, status, color, dist=None):
     return frame
 
 
-def process_image(path, out_path, hfov, stop_dist):
+def process_image(path, out_path, hfov, stop_dist, engine="auto", budget_ms=500):
     img = cv2.imread(path)
     if img is None:
         print("读不了图片: %s" % path)
         return None
     r = QRReader()
-    data, pts = r.decode(img)
-    if data is None:
-        data, pts = r.decode_multi(img)
+    data, info = decode_any(img, engine, budget_ms)
+    print("解码引擎: %s  阶段=%s  %.0fms"
+          % (engine, info.get("stage"), info.get("ms", 0.0)))
 
+    pts = None
     if data is None:
         # 只检测，看能不能找到码
         pts = r.detect(img)
@@ -140,6 +180,7 @@ def process_image(path, out_path, hfov, stop_dist):
     if parsed:
         print("串口参数: %s" % ",".join(parsed))
 
+    pts = r.detect(img)
     if pts is not None:
         x0, y0, x1, y1 = bbox_of(pts)
         ratio = (x1 - x0) / img.shape[1]
@@ -159,6 +200,10 @@ def run_camera(args):
         return None
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+
+    if not args.no_preset:
+        apply_camera_profile(args.src, args.profile, args.settle)
+        _discard_frames(cap, args.settle)
 
     r = QRReader()
     last_status = ""
@@ -191,21 +236,19 @@ def run_camera(args):
             dist = est_distance(ratio, args.hfov)
 
             if dist <= args.stop_dist:
-                data, pts_full = r.decode(frame)
-                if data is None:
-                    data, pts_full = r.decode_multi(frame)
+                data, info = decode_any(frame, args.engine, args.budget_ms)
+                pts_full = None
                 if data:
                     parsed = parse_qr(data)
                     status = STATUS_OK % data
                     color = (0, 255, 0)
                     if parsed and parsed != last_parsed:
-                        print("\n>>> 解码成功: %s" % data)
+                        print("\n>>> 解码成功: %s（%s, %.0fms）"
+                              % (data, info.get("stage"), info.get("ms", 0.0)))
                         print(">>> %s" % describe(data))
                         print(">>> 串口参数: %s" % ",".join(parsed))
                         last_parsed = parsed
                         last_data = data
-                    if pts_full is not None:
-                        pts = pts_full
                 else:
                     status, color = STATUS_FAIL, (0, 165, 255)
             else:
@@ -256,10 +299,19 @@ def main():
     ap.add_argument("--save", default="qr_annotated.jpg", help="单图模式的输出")
     ap.add_argument("--save-dir", help="实时模式下保存检测到的帧")
     ap.add_argument("--once", action="store_true", help="解到一次就退出")
+    ap.add_argument("--engine", choices=["auto", "classic"], default="auto",
+                    help="auto=先定位再放大（默认）；classic=老链路")
+    ap.add_argument("--budget-ms", type=int, default=500,
+                    help="单帧解码预算(毫秒)，默认 500")
+    ap.add_argument("--profile", default="qr", help="相机档位（qr/color/main）")
+    ap.add_argument("--settle", type=int, default=40,
+                    help="开相机后丢多少帧等自动曝光收敛")
+    ap.add_argument("--no-preset", action="store_true", help="不改相机参数")
     args = ap.parse_args()
 
     if args.image:
-        process_image(args.image, args.save, args.hfov, args.stop_dist)
+        process_image(args.image, args.save, args.hfov, args.stop_dist,
+                      args.engine, args.budget_ms)
         return
 
     run_camera(args)

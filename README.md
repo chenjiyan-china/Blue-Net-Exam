@@ -15,18 +15,23 @@
 │   ├── protocol_cheatsheet.md   串口协议速查表（v1.1，给电控看）
 │   └── serial_protocol.md       串口协议完整规范
 ├── pi/                       ★ 树莓派上运行的代码
-│   ├── webcam.py                 摄像头网页直播（MJPEG）
+│   ├── webcam.py                 摄像头网页直播（MJPEG）+ 三档相机参数
+│   ├── ball_color.py             色球识别（v2=先找球再定色 / 多帧投票）
 │   ├── qr_task.py                二维码 A+B+C 解析
 │   ├── qr_scan.py                扫码工具（实时/图片/标定）
+│   ├── qr_auto.py                扫码引擎：先定位→紧裁→放大→多阈值
+│   ├── bench_qr.py               扫码新旧链路跑分
 │   ├── qr_analyze.py             批量分析二维码照片
 │   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
 │   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
 │   ├── calibrate.py              单应矩阵标定工具
-│   ├── serial_link.py            串口协议实现（分帧/校验/ACK/心跳）
+│   ├── camera_lease.py           相机租约（PREP 预热 + 后台取流 + 空闲释放）
+│   ├── serial_link.py            串口协议（RSP 多点帧/去重/独立心跳）
 │   └── pi_main.py                状态机主控
 ├── sim/                      本地测试（不需要硬件）
 │   ├── stm32_sim.py              控制板模拟器
-│   ├── test_protocol.py          协议自测（17 项）
+│   ├── test_protocol.py          协议自测（32 项）
+│   ├── test_lease.py             相机租约自测（14 项）
 │   └── test_vision.py            坐标变换数值验证
 ├── demo/
 │   └── demo_protocol.py      串口数据包演示（给电控）

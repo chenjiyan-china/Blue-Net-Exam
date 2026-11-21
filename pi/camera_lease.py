@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""相机租约：预热 + 后台取流 + 空闲自动释放
+
+为什么需要它
+------------
+实测冷开一台相机 + 等自动曝光/白平衡收敛要 **1.5~2 秒**，而解码只要 0.2~0.6 秒。
+所以控制板应该在车移动的空档先发 `PREP` 预热：相机在后台开好、持续取最新帧，
+任务真正到来时直接读当前帧，省掉开相机的时间。
+
+用法
+----
+    lease = CameraLease("/dev/video0", profile="color")
+    lease.warm(uses=2)          # 不阻塞，立刻返回
+    ...
+    h = lease.acquire()         # 任务来了：拿到句柄（通常是热流，立刻可用）
+    ok, frame = h.read()
+    h.release()                 # 只续期，不关相机
+    ...
+    lease.release_now()         # 真关（退出/换设备时）
+
+参数
+----
+uses         这一轮要用几次相机（空闲窗口 = idle_timeout × uses）
+settle       开相机后丢多少帧等收敛（全局快门相机约 40 帧）
+idle_timeout 单次空闲窗口秒数
+"""
+import threading
+import time
+
+DEFAULT_SETTLE = 40
+DEFAULT_IDLE = 15.0
+
+
+class LeaseHandle:
+    """任务侧句柄：read() 拿最新帧，release() 只续期"""
+
+    def __init__(self, lease):
+        self._lease = lease
+
+    def read(self, timeout=0.5):
+        return self._lease._read_latest(timeout)
+
+    def release(self):
+        self._lease.touch()
+
+
+class CameraLease:
+    def __init__(self, dev="/dev/video0", profile="main",
+                 settle=DEFAULT_SETTLE, idle_timeout=DEFAULT_IDLE,
+                 opener=None, size=(640, 480), verbose=False):
+        self.dev = dev
+        self.profile = profile
+        self.settle = settle
+        self.idle_timeout = idle_timeout
+        self.want_size = size
+        self.verbose = verbose
+
+        self._opener = opener or self._default_opener
+        self._lock = threading.Lock()
+        self._thread = None
+        self._stop = threading.Event()
+        self._cap = None
+        self._latest = None
+        self._latest_t = 0.0
+        self._ready = False
+        self._last_use = time.time()
+        self._uses = 1
+        self.stats = {"warm": 0, "open_fail": 0, "frames": 0, "expire": 0}
+
+    # ---------- 打开相机 ----------
+    def _default_opener(self):
+        import cv2
+        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.want_size[0])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.want_size[1])
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap
+
+    def _apply_profile(self):
+        try:
+            from webcam import CAMERA_PROFILES, apply_camera_preset
+            p = CAMERA_PROFILES.get(self.profile)
+            if p:
+                apply_camera_preset(self.dev, p, verbose=False)
+        except Exception as e:
+            if self.verbose:
+                print("[租约] 套档位失败:", e)
+
+    # ---------- 后台线程 ----------
+    def _worker(self):
+        cap = self._opener()
+        if cap is None:
+            with self._lock:
+                self._ready = False
+            self.stats["open_fail"] += 1
+            return
+        with self._lock:
+            self._cap = cap
+            self._ready = True
+            self._last_use = time.time()
+
+        self._apply_profile()
+        for _ in range(self.settle):          # 丢掉收敛帧
+            cap.read()
+
+        while not self._stop.is_set():
+            ok, frame = cap.read()
+            now = time.time()
+            if ok:
+                with self._lock:
+                    self._latest = frame
+                    self._latest_t = now
+                    self.stats["frames"] += 1
+            else:
+                time.sleep(0.01)
+
+            # 空闲超时：uses 用完就关，别白占相机
+            with self._lock:
+                idle = now - self._last_use
+                limit = self.idle_timeout * max(self._uses, 1)
+            if idle > limit:
+                self.stats["expire"] += 1
+                break
+
+        self._close()
+
+    def _close(self):
+        with self._lock:
+            cap, self._cap = self._cap, None
+            self._ready = False
+            self._latest = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+    # ---------- 对外 ----------
+    def warm(self, uses=1, profile=None):
+        """预热：不阻塞。已在跑就只续期。"""
+        if profile:
+            self.profile = profile
+        self._uses = max(int(uses), 1)
+        self.touch()
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        self._stop.clear()
+        self.stats["warm"] += 1
+        self._thread = threading.Thread(target=self._worker, daemon=True,
+                                        name="cam-lease")
+        self._thread.start()
+        return True
+
+    def acquire(self, wait_s=1.5):
+        """等就绪后返回句柄；超时返回 None"""
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            if self._ready:
+                self.touch()
+                return LeaseHandle(self)
+            if self._thread is not None and not self._thread.is_alive():
+                return None            # 打开失败/已过期
+            time.sleep(0.02)
+        return None
+
+    def _read_latest(self, timeout=0.5):
+        """拿最新帧；没有新帧就短暂等一下"""
+        t0 = time.time()
+        last_t = 0.0
+        while time.time() - t0 < timeout:
+            with self._lock:
+                if self._latest is not None and self._latest_t > last_t:
+                    return True, self._latest
+            time.sleep(0.005)
+        with self._lock:
+            if self._latest is not None:
+                return True, self._latest
+        return False, None
+
+    def touch(self):
+        with self._lock:
+            self._last_use = time.time()
+
+    def release_now(self):
+        self._stop.set()
+        t = self._thread
+        if t is not None:
+            t.join(timeout=1.5)
+            self._thread = None
+        self._close()
+
+    def release(self):
+        """任务用完：只续期（相机保持热着等下个任务）"""
+        self.touch()
+
+    @property
+    def ready(self):
+        return self._ready
+
+    def idle_s(self):
+        with self._lock:
+            return time.time() - self._last_use

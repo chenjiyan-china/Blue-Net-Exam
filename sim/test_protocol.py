@@ -12,9 +12,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "pi"))
 sys.path.insert(0, os.path.join(HERE, "..", "sim"))
 
-from serial_link import (SerialLink, build_frame, parse_line,
-                         checksum, make_fake_pair)   # noqa: E402
-from stm32_sim import McuSim                        # noqa: E402
+from serial_link import (SerialLink, Message, build_frame, parse_line,
+                         checksum, build_result_fields,
+                         make_fake_pair)                # noqa: E402
+from stm32_sim import McuSim, parse_result              # noqa: E402
 
 PASS, FAIL = 0, 0
 
@@ -120,6 +121,84 @@ def test_link_alive():
     check("断链被检测", not pi.link_alive())
 
 
+def test_rsp():
+    print("\n[6] RSP 多点结果帧")
+    fields = build_result_fields(16, "OK", [
+        ("R", 120.5, 45.0, 34.4, 95),
+        ("B", 80.0, 50.5, 34.4, 88),
+    ])
+    m = Message("RSP", "41", [str(x) for x in fields])
+    r = parse_result(m)
+    check("能解析", r is not None)
+    check("请求号回传", r and r["req_seq"] == 16, str(r and r["req_seq"]))
+    check("结果码", r and r["code"] == "OK", str(r and r["code"]))
+    check("条数", r and len(r["items"]) == 2, str(r and len(r["items"])))
+    if r:
+        check("坐标 0.1mm 精度", abs(r["items"][0][1] - 120.5) < 0.06,
+              str(r["items"][0][1]))
+        check("颜色", r["items"][1][0] == "B", r["items"][1][0])
+
+    # 走一遍真实链路
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_result(7, "OK", [("G", 100.0, 20.0, 34.4, 90)])
+        time.sleep(0.05)
+        check("链路送达", ok and len(mcu.results) == 1, str(mcu.results))
+        if mcu.results:
+            check("送达内容", mcu.results[0]["req_seq"] == 7)
+    finally:
+        mcu.stop()
+
+    # 空结果（没识别到）
+    f2 = build_result_fields(8, "EMPTY", [])
+    r2 = parse_result(Message("RSP", "42", [str(x) for x in f2]))
+    check("EMPTY 帧可解析", r2 is not None and len(r2["items"]) == 0)
+
+
+def test_dedup():
+    print("\n[7] 重传去重（同一 seq 只执行一次）")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    f = build_frame("STOP", 5, ["1"])
+    a.rx.extend(f + f)              # 同一帧收到两次（模拟重传）
+    msgs = pi.poll()
+    stops = [m for m in msgs if m.type == "STOP"]
+    check("只交付一次", len(stops) == 1, str(stops))
+    check("重复被计数", pi.stats["dup"] == 1, str(pi.stats["dup"]))
+
+
+def test_resync():
+    print("\n[8] 粘包/截断后重同步")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    good = build_frame("STOP", 6, ["2"])
+    a.rx.extend(b"$STOP,5" + good)   # 半截帧 + 完整帧（行里出现两个 '$'）
+    msgs = pi.poll()
+    stops = [m for m in msgs if m.type == "STOP"]
+    check("粘连后仍能解出好帧", len(stops) == 1, str(stops))
+    if stops:
+        check("解出的是完整帧", stops[0].field(0) == "2", stops[0].field(0))
+
+
+def test_hb_thread():
+    print("\n[9] 阻塞发送期间心跳不停")
+    a, b = make_fake_pair()          # 没有对端 ACK，send_reliable 会阻塞
+    pi = SerialLink(a, ack_timeout=0.2, retries=3, hb_period=0.2)
+    pi.start_heartbeat()
+    time.sleep(0.05)
+    try:
+        before = a.tx.count(b"$HB")
+        ok, _ = pi.send_reliable("PASS")      # 阻塞约 0.8s
+        after = a.tx.count(b"$HB")
+        check("阻塞期间仍在发心跳", after > before, "%d -> %d" % (before, after))
+        check("发送确实超时", not ok)
+    finally:
+        pi.stop_heartbeat()
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -129,6 +208,10 @@ def main():
     test_retry()
     test_timeout()
     test_link_alive()
+    test_rsp()
+    test_dedup()
+    test_resync()
+    test_hb_thread()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)
