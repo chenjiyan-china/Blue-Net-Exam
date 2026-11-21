@@ -125,6 +125,9 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
     逐色掩膜找球时，球在桌面上的彩色反光会被并进轮廓、把圆度拉低（实测 0.29），
     整颗球被剔掉；只看饱和度时球是紧的整体（圆度 0.74）。
 
+    ⚠️ 性能：颜色掩膜只在**每个球的包围盒**里算（不是整帧算 7 遍）。
+    整帧 7 次 inRange 在 Pi 上要 ~300ms，改包围盒后只要几毫秒。
+
     返回格式与 detect() 一致
     """
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -141,8 +144,6 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
     if not cnts:
         return []
 
-    cmasks = {n: build_mask(hsv, c["ranges"]) for n, c in COLORS.items()}
-
     out = []
     for c in cnts:
         area = cv2.contourArea(c)
@@ -155,11 +156,21 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
             continue
 
         (x, y), r = cv2.minEnclosingCircle(c)
-        blob = np.zeros(smask.shape, np.uint8)
-        cv2.drawContours(blob, [c], -1, 255, -1)
+        bx, by, bw, bh = cv2.boundingRect(c)
+        roi = hsv[by:by + bh, bx:bx + bw]
+        if roi.size == 0:
+            continue
+        blob = np.zeros((bh, bw), np.uint8)
+        cv2.drawContours(blob, [c], -1, 255, -1, offset=(-bx, -by))
 
+        # 只在球的小框里试 7 种颜色
         best, best_hits = None, 0
-        for name, m in cmasks.items():
+        for name, cfg in COLORS.items():
+            m = None
+            for lo, hi in cfg["ranges"]:
+                t = cv2.inRange(roi, np.array(lo, np.uint8),
+                                np.array(hi, np.uint8))
+                m = t if m is None else cv2.bitwise_or(m, t)
             hits = int(cv2.countNonZero(cv2.bitwise_and(m, blob)))
             if hits > best_hits:
                 best, best_hits = name, hits
@@ -168,7 +179,7 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
         if best is None or best_hits < max(40, area * 0.10):
             continue
 
-        h, s, v, _ = cv2.mean(hsv, mask=blob)
+        h, s, v, _ = cv2.mean(roi, mask=blob)
         out.append((best, int(x), int(y), int(r), int(area),
                     (int(h), int(s), int(v))))
 
