@@ -33,6 +33,12 @@ COLOR_NAME = {
     "L": "浅蓝", "D": "深蓝", "K": "黑", "?": "未知",
 }
 
+# 颜色代号 → 英文单词（和 ball_color.py 的 COLORS 键对齐）
+COLOR_WORD = {
+    "R": "red", "G": "green", "B": "blue", "Y": "yellow",
+    "L": "lightblue", "D": "darkblue", "K": "black", "?": "unknown",
+}
+
 # 颜色代号 → HSV 参考范围（OpenCV: H 0-180）
 # 注意：浅蓝/深蓝 主要靠 V 区分，现场必须重新标定！
 HSV_REF = {
