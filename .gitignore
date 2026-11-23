@@ -19,6 +19,7 @@ data/__pycache__/
 *.jpg
 *.png
 !docs/**/*.png
+!pi/qr/samples/*.jpg
 
 # 打包
 dist/

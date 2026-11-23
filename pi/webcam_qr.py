@@ -22,7 +22,7 @@ import argparse
 import cv2
 
 from camera_conf import device_for, role_hint
-from qr_scan import QR_PROFILE
+from qr.scan import QR_PROFILE
 from webcam import apply_camera_preset, serve_capture, SETTLE_FRAMES
 
 

@@ -15,19 +15,25 @@
 │   ├── protocol_cheatsheet.md   串口协议速查表（v1.1，给电控看）
 │   └── serial_protocol.md       串口协议完整规范
 ├── pi/                       ★ 树莓派上运行的代码
-│   ├── webcam.py                 摄像头网页直播（MJPEG）+ 三档相机参数
+│   ├── pi_main.py                状态机主控
+│   ├── serial_link.py            串口协议（RSP 多点帧/去重/独立心跳）
+│   ├── camera_conf.py            相机角色解析（颜色/扫码）+ 参数写入
+│   ├── camera_lease.py           相机租约（PREP 预热 + 后台取流 + 空闲释放）
 │   ├── ball_color.py             色球识别（v2=先找球再定色 / 多帧投票）
-│   ├── qr_task.py                二维码 A+B+C 解析
-│   ├── qr_scan.py                扫码工具（实时/图片/标定）
-│   ├── qr_auto.py                扫码引擎：先定位→紧裁→放大→多阈值
-│   ├── bench_qr.py               扫码新旧链路跑分
-│   ├── qr_analyze.py             批量分析二维码照片
-│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
 │   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
 │   ├── calibrate.py              单应矩阵标定工具
-│   ├── camera_lease.py           相机租约（PREP 预热 + 后台取流 + 空闲释放）
-│   ├── serial_link.py            串口协议（RSP 多点帧/去重/独立心跳）
-│   └── pi_main.py                状态机主控
+│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
+│   ├── webcam.py                 颜色相机网页直播
+│   ├── webcam_qr.py              二维码相机网页直播
+│   ├── qr/                       二维码识别子包（详见 qr/README.md）
+│   │   ├── task.py                   A+B+C 解析
+│   │   ├── auto.py                   解码引擎：先定位→紧裁→放大→多阈值
+│   │   ├── scan.py                   扫码工具（实时/图片）
+│   │   ├── analyze.py                批量分析二维码照片
+│   │   └── bench.py                  新旧链路跑分
+│   ├── cam_devices.py            相机绑定/自检工具（一次性）
+│   ├── mission_test.py           流程联调（先扫码→再认球）
+│   └── dual_test.py              双相机硬件联调（测带宽）
 ├── sim/                      本地测试（不需要硬件）
 │   ├── stm32_sim.py              控制板模拟器
 │   ├── test_protocol.py          协议自测（32 项）

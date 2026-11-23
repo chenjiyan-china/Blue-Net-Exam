@@ -13,8 +13,12 @@ import time
 
 import cv2
 
-from qr_auto import decode_frame
-from qr_scan import QRReader
+# 允许 `python3 qr/bench.py` 直接跑
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from qr.auto import decode_frame    # noqa: E402
+from qr.scan import QRReader        # noqa: E402
 
 
 def main():

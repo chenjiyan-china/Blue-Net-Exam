@@ -13,11 +13,16 @@ import glob
 import json
 import math
 import os
+import sys
 
 import cv2
 import numpy as np
 
-from qr_task import parse_qr, describe
+# 允许 `python3 qr/analyze.py` 直接跑
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from qr.task import parse_qr, describe   # noqa: E402
 
 QR_MM = 80.0
 

@@ -35,7 +35,24 @@ import time
 import cv2
 import numpy as np
 
-from qr_task import parse_qr, describe, to_message_fields
+# 允许 `python3 qr/scan.py` 直接跑（把上一级目录加进路径，才能 import qr.*）
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from qr.task import parse_qr, describe, to_message_fields   # noqa: E402
+
+# 相机参数/角色解析是"车上工程"的东西，单独拷出去用时可以没有 —— 没有就退化
+try:
+    from camera_conf import apply_profile, device_for, role_hint   # noqa: E402
+except ImportError:                                                # pragma: no cover
+    def apply_profile(dev, preset, verbose=False):
+        return True
+
+    def device_for(role):
+        return 1
+
+    def role_hint(role):
+        return "独立版本没有相机角色配置，请用 --src /dev/videoN 指定设备"
 
 QR_SIZE = 0.08          # 二维码边长 80mm
 
@@ -92,7 +109,7 @@ def decode_any(img, engine="auto", budget_ms=500):
     """
     if engine == "auto":
         try:
-            from qr_auto import decode_frame
+            from qr.auto import decode_frame
             data, info = decode_frame(img, max_ms=budget_ms)
             if data:
                 return data, info

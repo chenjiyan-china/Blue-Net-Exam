@@ -25,9 +25,9 @@ import cv2
 
 import camera_conf as cc
 from ball_color import detect_any
-from qr_auto import decode_frame
-from qr_task import COLOR_NAME, COLOR_WORD, describe, parse_qr
-from qr_scan import QR_PROFILE
+from qr.auto import decode_frame
+from qr.task import COLOR_NAME, COLOR_WORD, describe, parse_qr
+from qr.scan import QR_PROFILE
 from webcam import PROFILES
 
 QR_SIZE = (1280, 720)

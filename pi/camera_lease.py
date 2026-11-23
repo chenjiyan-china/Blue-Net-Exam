@@ -43,7 +43,7 @@ def _profile_dict(name):
     except Exception:
         pass
     try:
-        from qr_scan import QR_PROFILE
+        from qr.scan import QR_PROFILE
         if name == "qr":
             return QR_PROFILE
     except Exception:

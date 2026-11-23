@@ -10,7 +10,7 @@
 ----
 确认两台相机能**同时**工作、互不干扰，并给出各自的采集/识别速度：
   · 颜色相机 → 找色球（ball_color.detect_any）
-  · 扫码相机 → 解二维码（qr_auto.decode_frame）
+  · 扫码相机 → 解二维码（qr.auto.decode_frame）
 
 ⚠️ 两台相机各用一个**读帧线程**（和 camera_lease 同一个思路）：
    单线程顺序 read 会被相机节拍卡住（15fps 的两台各读一次 → 最多 7.5fps），
@@ -30,7 +30,7 @@ import cv2
 
 import camera_conf as cc
 from ball_color import detect_any
-from qr_auto import decode_frame
+from qr.auto import decode_frame
 
 COLOR_SIZE = (640, 480)
 QR_SIZE = (1280, 720)
@@ -98,7 +98,7 @@ def main():
 
     print("打开两台相机：")
     from webcam import PROFILES
-    from qr_scan import QR_PROFILE
+    from qr.scan import QR_PROFILE
     cap_c = open_cam("color", COLOR_SIZE, PROFILES["color"])
     cap_q = open_cam("qr", QR_SIZE, QR_PROFILE)
     if cap_c is None or cap_q is None:
