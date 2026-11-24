@@ -39,12 +39,28 @@ def parse_result(m):
         return None
 
 
+def parse_place(m):
+    """解析 PLACE 帧 → dict(req_seq, x, y, z, conf)
+
+    PLACE 字段: req_seq, x, y, z, conf（坐标单位 0.1mm）
+    """
+    try:
+        return {"req_seq": int(m.field(0)),
+                "x": int(m.field(1)) / 10.0,
+                "y": int(m.field(2)) / 10.0,
+                "z": int(m.field(3)) / 10.0,
+                "conf": int(m.field(4))}
+    except (TypeError, ValueError):
+        return None
+
+
 class McuSim:
     def __init__(self, transport, verbose=True):
         self.link = SerialLink(transport)
         self.verbose = verbose
         self.received = []
         self.results = []           # 解析后的 RSP 结果
+        self.places = []            # 解析后的 PLACE（放球点）
         self.pi_ready = False       # 收到过 Pi 的 HELLO
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
@@ -76,6 +92,14 @@ class McuSim:
                     self.pi_ready = True
                     if self.verbose:
                         print("[MCU] Pi 已就绪（HELLO ver=%s）" % m.field(0))
+                if m.type == "PLACE":
+                    p = parse_place(m)
+                    if p is not None:
+                        self.places.append(p)
+                        if self.verbose:
+                            print("[MCU] PLACE req=%s 放球点 (%.1f, %.1f, %.1f) "
+                                  "conf=%d" % (p["req_seq"], p["x"], p["y"],
+                                               p["z"], p["conf"]))
                 if m.type == "RSP":
                     r = parse_result(m)
                     if r is not None:

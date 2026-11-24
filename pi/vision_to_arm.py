@@ -40,12 +40,13 @@ BALL_H = TUBE_MM + BALL_D_MM / 2.0      # 球心高度 ≈ 34.9
 TARGET_H = 80.0 + 60.0 / 2.0            # 转盘 80mm + 目标 6cm 的一半 = 110
 ZONE_H = 0.0                            # 安置区圆圈在地面
 
-# 排爆桶（黑色圆筒）
+# 排爆桶（黑色圆筒）—— 注意：**桶不是抓取目标，是把球放进去的容器**
 BUCKET_OD = 62.5
 BUCKET_ID = 53.8
 BUCKET_H = 50.1
-BUCKET_Z = BUCKET_H / 2.0               # 抓取高度 ≈ 25
-BUCKET_TRACK_DIST = 215.0               # 桶中心到轨道中心 21.5cm（场地参数）
+BUCKET_RIM = BUCKET_H                # 桶口高度 ≈ 50.1mm
+Z_DROP = BUCKET_RIM + 15.0           # 放球高度 ≈ 65mm（比桶口高一点，别磕到边）
+BUCKET_TRACK_DIST = 215.0            # 桶中心到轨道中心 21.5cm（场地参数）
 
 
 class VisionToArm:

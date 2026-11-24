@@ -47,7 +47,7 @@ for (char *p = body; *p; p++) cs ^= (uint8_t)*p;   // body = "GRAB,16,120.5,45.0
 | `GRAB` | x,y,z,color | 抓取，**机械臂基座坐标 mm**（单点，旧写法） | ✅ |
 | **`RSP`** | req_seq,ver,code,count,记录… | **多点结果帧**（推荐）：一条回 N 个目标 | ✅ |
 | `PASS` | — | 本轮不抓，放行圆盘 | ✅ |
-| `PLACE` | slot | 放到第 slot 个位置 | ✅ |
+| `PLACE` | req,x,y,z,conf | **放球点**（排爆桶，0.1mm）；桶不是抓取目标 | ✅ |
 | **`HALT`** | reason | **请求立即停车**（`QR` / `MARK` / `SAFE`） | ✅ |
 | **`RESUME`** | — | 允许继续前进 | ✅ |
 | **`ALIGN`** | dx,dy | 相对标记的微调偏移（mm），可选 | ✅ |

@@ -280,6 +280,16 @@ class SerialLink:
         fields = build_result_fields(req_seq, code, items)
         return self.send_reliable("RSP", *fields)
 
+    def send_place(self, req_seq, x, y, z, conf=100):
+        """发放置坐标（排爆桶位置）—— 桶是容器，不是抓取目标
+
+        帧: $PLACE,<seq>,<req_seq>,<x>,<y>,<z>,<conf>  坐标单位 0.1mm
+        """
+        fields = [clamp_int(req_seq, 0, 99999),
+                  clamp_int(x * 10), clamp_int(y * 10), clamp_int(z * 10),
+                  clamp_int(conf, 0, 100)]
+        return self.send_reliable("PLACE", *fields)
+
     def wait_ack(self, seq, timeout=None):
         """等 ACK；True=收到，False=超时，None=收到 NAK"""
         timeout = self.ack_timeout if timeout is None else timeout

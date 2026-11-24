@@ -17,8 +17,9 @@
 一次识别任务（板子发 STOP）
 ---------------------------
     拍照 → vision.detect_scene（找球/圆台/排爆桶）
-        → 按 TASK 里的目标挑一个
-        → 回 RSP：把所有识别到的点都报上去，板子自己挑
+        → RSP 回"可抓的目标"（最多 3 个）
+        → 如果画面里有排爆桶，另发一条 PLACE 给它放球的坐标
+          （桶是容器，不是抓取目标）
 """
 import argparse
 import os
@@ -36,9 +37,9 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 # 目标高度（mm）—— 和高度的唯一定义处保持一致
 try:
     from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
-        BUCKET_Z as Z_BUCKET
+        Z_DROP as Z_PLACE
 except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM, Z_BUCKET = 34.9, 110.0, 25.1
+    Z_BALL, Z_FRUSTUM, Z_PLACE = 34.9, 110.0, 65.0
 
 _V2A = None
 
@@ -202,11 +203,12 @@ class PiController:
 
         items = scene.get("items") or []
         bucket = scene.get("bucket")
-        self.log("工位 %s：识别到 %d 个目标%s"
-                 % (idx, len(items), "，排爆桶在 (%d,%d)"
-                    % (bucket["cx"], bucket["cy"]) if bucket else ""))
+        self.log("工位 %s：识别到 %d 个可抓目标%s"
+                 % (idx, len(items),
+                    "，排爆桶在 (%d,%d)" % (bucket["cx"], bucket["cy"])
+                    if bucket else ""))
 
-        # 组装 RSP 记录：(颜色字母, x, y, z, 置信度)
+        # RSP 只报"可抓的目标"：球 / 圆台
         from qr.task import COLOR_WORD
         letter = {v: k for k, v in COLOR_WORD.items()}
         recs = []
@@ -215,18 +217,29 @@ class PiController:
             x, y = pixel_to_mm(it["cx"], it["cy"], z)
             recs.append((letter.get(it["color"], "?"), x, y, z,
                          100 if it["kind"] == self.target_kind else 60))
-        if bucket:
-            x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_BUCKET)
-            recs.append(("K", x, y, Z_BUCKET, bucket["conf"]))
 
         if not recs:
-            self.log("工位 %s：什么都没看到 -> RSP EMPTY" % idx)
+            if bucket:
+                # 只看到桶（说明已经到放置点附近），别的什么都没有
+                self._send_place(req, bucket)
+            self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
             self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
 
         ok, _ = self.link.send_result(req, "OK", recs)
+        # 桶是"放进去的容器"，用单独的 PLACE 帧发坐标，不混进抓取列表
+        if bucket:
+            self._send_place(req, bucket)
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+
+    def _send_place(self, req, bucket):
+        """把排爆桶位置发给板子（放球用）"""
+        x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_PLACE)
+        ok, _ = self.link.send_place(req, x, y, Z_PLACE, bucket["conf"])
+        self.log("放置点(排爆桶) (%.0f, %.0f) z=%.0f conf=%d -> %s"
+                 % (x, y, Z_PLACE, bucket["conf"],
+                    "ACK" if ok else "无响应"))
 
     def run(self, duration=None):
         t0 = time.time()
@@ -266,7 +279,8 @@ def demo():
         return {"items": [{"color": color, "kind": "frustum", "shape": "F",
                            "cx": 640, "cy": 360, "r": 40, "area": 5000,
                            "conf": 3}],
-                "bucket": None}
+                "bucket": {"cx": 900, "cy": 400, "r": 38, "area": 4500,
+                           "conf": 80}}
 
     ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "F"))
     ctrl.log("=== 场景开始 ===")
@@ -295,7 +309,10 @@ def demo():
     assert ctrl.ready, "握手应当成功"
     assert ctrl.task_done == 1, "期望成功 1 次"
     assert ctrl.task_fail == 0, "期望失败 0 次"
-    print("\n演示通过 ✅")
+    assert mcu.places, "应当发过 PLACE（排爆桶放球点）"
+    assert mcu.results, "应当发过 RSP"
+    print("\n演示通过 ✅（RSP %d 条，PLACE %d 条）"
+          % (len(mcu.results), len(mcu.places)))
 
 
 def main():

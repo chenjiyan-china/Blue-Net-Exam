@@ -199,6 +199,32 @@ def test_hb_thread():
         pi.stop_heartbeat()
 
 
+def test_place():
+    print("\n[10] PLACE 放球点（排爆桶）")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_place(3, 215.0, -40.5, 65.0, 88)
+        time.sleep(0.05)
+        check("送达", ok and len(mcu.places) == 1, str(mcu.places))
+        if mcu.places:
+            p = mcu.places[0]
+            check("请求号回传", p["req_seq"] == 3, str(p["req_seq"]))
+            check("坐标 0.1mm 精度",
+                  abs(p["x"] - 215.0) < 0.06 and abs(p["y"] + 40.5) < 0.06
+                  and abs(p["z"] - 65.0) < 0.06, str(p))
+            check("可信度", p["conf"] == 88, str(p["conf"]))
+        # 桶不进 RSP 抓取列表
+        pi.send_result(3, "EMPTY", [])
+        time.sleep(0.05)
+        check("EMPTY 结果不带桶", mcu.results and mcu.results[-1]["code"] == "EMPTY",
+              str(mcu.results[-1] if mcu.results else None))
+    finally:
+        mcu.stop()
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -212,6 +238,7 @@ def main():
     test_dedup()
     test_resync()
     test_hb_thread()
+    test_place()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)
