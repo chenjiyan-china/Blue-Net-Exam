@@ -21,9 +21,20 @@ import argparse
 
 import cv2
 
-from camera_conf import device_for, role_hint
-from qr.scan import QR_PROFILE
-from webcam import apply_camera_preset, serve_capture, SETTLE_FRAMES
+try:
+    from camera_conf import device_for, role_hint
+    from qr.scan import QR_PROFILE
+    from webcam import apply_camera_preset, serve_capture, SETTLE_FRAMES
+except ImportError as e:
+    print("导入失败：%s" % e)
+    print()
+    print("常见原因：")
+    print("  1) 不在 pi/ 目录下运行 —— 应该先 cd ~/projects/car/pi")
+    print("  2) 缺少 qr/ 目录 —— 运行 ls qr/ 看看")
+    print("  3) webcam.py 是旧版（没有 serve_capture）—— 用最新代码覆盖")
+    print()
+    print("跑一下自检看看：python3 selfcheck.py")
+    raise SystemExit(1)
 
 
 def main():
