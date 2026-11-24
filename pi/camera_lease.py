@@ -120,12 +120,27 @@ class CameraLease:
             return
         with self._lock:
             self._cap = cap
-            self._ready = True
             self._last_use = time.time()
 
         self._apply_profile()
         for _ in range(self.settle):          # 丢掉收敛帧
             cap.read()
+
+        # 读到第一帧才算"就绪"——否则 acquire() 返回了句柄却读不到帧
+        for _ in range(20):
+            ok, frame = cap.read()
+            if ok:
+                with self._lock:
+                    self._latest = frame
+                    self._latest_t = time.time()
+                    self._ready = True
+                    self._last_use = time.time()
+                break
+            time.sleep(0.01)
+        else:
+            self.stats["open_fail"] += 1
+            self._close()
+            return
 
         while not self._stop.is_set():
             ok, frame = cap.read()
