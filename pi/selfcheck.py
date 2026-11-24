@@ -127,7 +127,7 @@ def main():
     print("=" * 52)
     print(" 全部通过 ✓  可以直接跑：")
     print("   python3 webcam.py         # 颜色相机 :8080")
-    print("   python3 webcam_qr.py      # 二维码相机 :8081")
+    print("   python3 webcam_qr.py      # 二维码相机 :8091")
     print("   python3 mission_test.py   # 走一遍流程")
     return 0
 

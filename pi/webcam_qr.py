@@ -6,16 +6,16 @@
 --------------------
 · 固定用 **qr 角色** 的相机（/dev/cam_qr，或 cameras.json 里绑的那个 USB 口）
 · 固定套 **QR_PROFILE**（对比度优先、降饱和，专门给扫码调的画面）
-· 默认端口 **8081** —— 可以和颜色相机的 8080 同时开
+· 默认端口 **8091** —— 可以和颜色相机的 8080 同时开（8081 被别的项目占着）
 
 用法
 ----
-    python3 webcam_qr.py                  # 默认 8081
+    python3 webcam_qr.py                  # 默认 8091
     python3 webcam_qr.py --port 8082
     python3 webcam_qr.py --dev /dev/video2    # 临时指定设备
     python3 webcam_qr.py --no-preset          # 不改相机参数
 
-浏览器打开: http://<树莓派IP>:8081
+浏览器打开: http://<树莓派IP>:8091
 """
 import argparse
 
@@ -40,7 +40,7 @@ except ImportError as e:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dev", default=None, help="覆盖设备（默认按 qr 角色取）")
-    ap.add_argument("--port", type=int, default=8081)
+    ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--fps", type=float, default=15)

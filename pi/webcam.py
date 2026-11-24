@@ -18,8 +18,10 @@
 """
 import argparse
 import json
+import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -316,12 +318,22 @@ def main():
 
 def serve_capture(cap, port, fps, flip, quality, title="摄像头"):
     """把已经打开的相机跑成网页直播（阻塞到 Ctrl+C）"""
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    except OSError as e:
+        print("端口 %d 起不来：%s" % (port, e))
+        print("  多半是已经有一个预览/程序占着这个端口了。查一下：")
+        print("    ss -ltnp | grep %d" % port)
+        print("  换一个端口再试： python3 %s --port %d"
+              % (os.path.basename(sys.argv[0] or "webcam.py"), port + 10))
+        cap.release()
+        return
+
     t = threading.Thread(target=capture_loop,
                          args=(cap, quality, fps, flip),
                          daemon=True)
     t.start()
 
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     ips = local_ips()
     print("=" * 52)
     print(" %s 直播已启动" % title)
