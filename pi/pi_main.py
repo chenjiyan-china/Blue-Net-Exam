@@ -219,27 +219,37 @@ class PiController:
                          100 if it["kind"] == self.target_kind else 60))
 
         if not recs:
-            if bucket:
-                # 只看到桶（说明已经到放置点附近），别的什么都没有
-                self._send_place(req, bucket)
+            # 只看到桶（说明已经到放置点附近），没有可抓目标
+            self._send_place(req, bucket)
             self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
             self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
 
         ok, _ = self.link.send_result(req, "OK", recs)
-        # 桶是"放进去的容器"，用单独的 PLACE 帧发坐标，不混进抓取列表
-        if bucket:
-            self._send_place(req, bucket)
+        # 桶是"放进去的容器"：有视觉就用视觉，没有就用标定好的固定点
+        self._send_place(req, bucket)
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
-    def _send_place(self, req, bucket):
-        """把排爆桶位置发给板子（放球用）"""
-        x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_PLACE)
-        ok, _ = self.link.send_place(req, x, y, Z_PLACE, bucket["conf"])
-        self.log("放置点(排爆桶) (%.0f, %.0f) z=%.0f conf=%d -> %s"
-                 % (x, y, Z_PLACE, bucket["conf"],
-                    "ACK" if ok else "无响应"))
+    def _send_place(self, req, bucket=None):
+        """把放球点发给板子
+
+        球和桶在轨道两侧、车不动只转臂 —— 所以放球点在臂基座系里是常数。
+        优先用视觉测到的桶心；看不到桶就退回 place.json 里的标定值。
+        """
+        if bucket:
+            x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_PLACE)
+            conf, src = bucket["conf"], "视觉"
+        else:
+            from place_point import load as load_place
+            p = load_place()
+            if p is None:
+                return False
+            x, y, conf, src = p["x"], p["y"], 50, "固定点"
+        ok, _ = self.link.send_place(req, x, y, Z_PLACE, conf)
+        self.log("放置点(%s) (%.0f, %.0f) z=%.0f conf=%d -> %s"
+                 % (src, x, y, Z_PLACE, conf, "ACK" if ok else "无响应"))
+        return ok
 
     def run(self, duration=None):
         t0 = time.time()

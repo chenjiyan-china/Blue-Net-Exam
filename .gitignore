@@ -35,6 +35,7 @@ Thumbs.db
 # 标定（含现场参数，按需提交）
 calib.json
 homography_*.json
+place.json
 
 # 相机绑定（每台机器不同，别入库）
 cameras.json
