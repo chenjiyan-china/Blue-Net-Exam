@@ -23,6 +23,8 @@
 │   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
 │   ├── calibrate.py              单应矩阵标定工具
 │   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
+│   ├── vision.py                 视觉总入口（球/圆台/排爆桶一次出结果）
+│   ├── bucket.py                 排爆桶识别（黑色圆筒）
 │   ├── webcam.py                 颜色相机网页直播
 │   ├── webcam_qr.py              二维码相机网页直播
 │   ├── qr/                       二维码识别子包（详见 qr/README.md）
@@ -32,8 +34,13 @@
 │   │   ├── analyze.py                批量分析二维码照片
 │   │   └── bench.py                  新旧链路跑分
 │   ├── cam_devices.py            相机绑定/自检工具（一次性）
+│   ├── cam_kill.py               杀掉占用相机的进程
 │   ├── mission_test.py           流程联调（先扫码→再认球）
-│   └── dual_test.py              双相机硬件联调（测带宽）
+│   ├── dual_test.py              双相机硬件联调（测带宽）
+│   ├── car.service               开机自启（systemd 单元）
+│   ├── install_service.sh        安装/卸载自启服务
+│   ├── setup_sd_protect.sh       断电保护（commit=600 等）
+│   └── vscode_reset.sh           清理残留的 VSCode Server
 ├── sim/                      本地测试（不需要硬件）
 │   ├── stm32_sim.py              控制板模拟器
 │   ├── test_protocol.py          协议自测（32 项）

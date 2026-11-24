@@ -33,12 +33,19 @@ import time
 import numpy as np
 
 # ---------------- 目标高度（mm）----------------
-TUBE_MM = 14.5              # 管子高度（实测 14~15）
+TUBE_MM = 15.0              # 管子高度（现场实测 15.0mm）
 BALL_D_MM = 39.8            # 排爆球直径
-BALL_H = TUBE_MM + BALL_D_MM / 2.0      # 球心高度 ≈ 34.4
+BALL_H = TUBE_MM + BALL_D_MM / 2.0      # 球心高度 ≈ 34.9
 
 TARGET_H = 80.0 + 60.0 / 2.0            # 转盘 80mm + 目标 6cm 的一半 = 110
 ZONE_H = 0.0                            # 安置区圆圈在地面
+
+# 排爆桶（黑色圆筒）
+BUCKET_OD = 62.5
+BUCKET_ID = 53.8
+BUCKET_H = 50.1
+BUCKET_Z = BUCKET_H / 2.0               # 抓取高度 ≈ 25
+BUCKET_TRACK_DIST = 215.0               # 桶中心到轨道中心 21.5cm（场地参数）
 
 
 class VisionToArm:

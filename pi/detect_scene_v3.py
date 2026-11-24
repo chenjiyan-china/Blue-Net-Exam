@@ -112,15 +112,17 @@ def classify(d):
     return ("ball" if score >= 2 else "frustum"), score
 
 
-def process(path, outdir, use_platform):
-    img = cv2.imread(path)
+def detect_frame(img, use_platform=False):
+    """一帧 BGR → [dict(color, kind, cx, cy, w, h, area, ...)]
+
+    这是本模块的"可复用入口"：不做读写文件，方便被 pi_main / vision.py 调用。
+    """
     if img is None:
         return []
     H, W = img.shape[:2]
     img_area = H * W
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     plat = find_platform(hsv) if use_platform else None
-    vis = img.copy()
     found = []
 
     for name, cfg in COLORS.items():
@@ -139,16 +141,28 @@ def process(path, outdir, use_platform):
         if not ok:
             continue
         kind, score = classify(d)
-        d.update(color=name, kind=kind)
+        d.update(color=name, kind=kind, score=score)
         found.append(d)
+    return found
 
-        if kind == "ball":
+
+def process(path, outdir, use_platform):
+    img = cv2.imread(path)
+    if img is None:
+        return []
+    found = detect_frame(img, use_platform)
+    vis = img.copy()
+
+    for d in found:
+        cfg = COLORS.get(d["color"], {"draw": (0, 255, 0)})
+        if d["kind"] == "ball":
             cv2.circle(vis, (d["cx"], d["cy"]), int(max(d["w"], d["h"]) / 2),
                        cfg["draw"], 3)
         else:
             cv2.rectangle(vis, (d["x"], d["y"]),
                           (d["x"] + d["w"], d["y"] + d["h"]), cfg["draw"], 3)
-        cv2.putText(vis, "%s:%s" % (name, kind), (d["x"], max(d["y"] - 8, 20)),
+        cv2.putText(vis, "%s:%s" % (d["color"], d["kind"]),
+                    (d["x"], max(d["y"] - 8, 20)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.62, cfg["draw"], 2)
 
     cv2.imwrite(os.path.join(outdir, os.path.basename(path)), vis)

@@ -45,6 +45,7 @@ class McuSim:
         self.verbose = verbose
         self.received = []
         self.results = []           # 解析后的 RSP 结果
+        self.pi_ready = False       # 收到过 Pi 的 HELLO
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
         self._thread = None
@@ -71,6 +72,10 @@ class McuSim:
                 if m.type not in ("ACK", "NAK"):
                     self.link.ack(m.seq)
                 self.received.append(m)
+                if m.type == "HELLO":
+                    self.pi_ready = True
+                    if self.verbose:
+                        print("[MCU] Pi 已就绪（HELLO ver=%s）" % m.field(0))
                 if m.type == "RSP":
                     r = parse_result(m)
                     if r is not None:

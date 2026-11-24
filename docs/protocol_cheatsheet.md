@@ -52,6 +52,7 @@ for (char *p = body; *p; p++) cs ^= (uint8_t)*p;   // body = "GRAB,16,120.5,45.0
 | **`RESUME`** | — | 允许继续前进 | ✅ |
 | **`ALIGN`** | dx,dy | 相对标记的微调偏移（mm），可选 | ✅ |
 | `DONE` | result | Pi 侧流程完成 | ✅ |
+| **`HELLO`** | ver,caps | **启动握手**：Pi 起来先发，板子 ACK 后才开跑 | ✅ |
 | `ERR` | code,msg | 错误上报 | ❌ |
 | `HB` | — | 心跳，500ms | ❌ |
 

@@ -118,7 +118,8 @@ def detect(frame, min_area):
     return kept
 
 
-def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
+def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55,
+                    with_shapes=False):
     """v2：先按「饱和+够亮」找球，再在球内按色相票数定色
 
     思路来自 GKS_Competition 的 tasks/_color.py：找球与定色解耦。
@@ -127,6 +128,8 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
 
     ⚠️ 性能：颜色掩膜只在**每个球的包围盒**里算（不是整帧算 7 遍）。
     整帧 7 次 inRange 在 Pi 上要 ~300ms，改包围盒后只要几毫秒。
+
+    with_shapes=True 时额外返回 (smask, contours)，供上层判"球/圆台"。
 
     返回格式与 detect() 一致
     """
@@ -180,18 +183,22 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55):
             continue
 
         h, s, v, _ = cv2.mean(roi, mask=blob)
-        out.append((best, int(x), int(y), int(r), int(area),
-                    (int(h), int(s), int(v))))
+        out.append( ((best, int(x), int(y), int(r), int(area),
+                      (int(h), int(s), int(v))), c) )
 
     # 两颗球中心太近 → 疑似同一球裂两块，只留大的
-    out.sort(key=lambda t: -t[4])
+    out.sort(key=lambda t: -t[0][4])
     kept = []
-    for d in out:
-        if any(abs(d[1] - q[1]) < 30 and abs(d[2] - q[2]) < 30 for q in kept):
+    for det, c in out:
+        if any(abs(det[1] - q[0][1]) < 30 and abs(det[2] - q[0][2]) < 30
+               for q in kept):
             continue
-        kept.append(d)
-    kept.sort(key=lambda t: t[1])
-    return kept
+        kept.append((det, c))
+    kept.sort(key=lambda t: t[0][1])
+    dets = [k[0] for k in kept]
+    if with_shapes:
+        return dets, smask, [k[1] for k in kept]
+    return dets
 
 
 def detect_any(frame, min_area, detector="v2", sat_min=55, val_min=50):

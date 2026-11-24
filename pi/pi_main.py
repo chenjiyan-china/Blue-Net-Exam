@@ -3,29 +3,73 @@
 """树莓派端主控：串口状态机 + 视觉决策
 
 真机运行:
-    python pi_main.py /dev/serial0 --target R --shape F
+    python pi_main.py /dev/ttyUSB0 --lease --cam-role color
+    python pi_main.py /dev/ttyUSB0 --cam-dev /dev/video2
 
 仿真运行（不需要硬件）:
     python pi_main.py --demo
+
+启动顺序
+--------
+1. 打开串口 → 立刻发 `HELLO`（告诉控制板"我起来了"）
+2. 板子回 ACK 后，才开始接收任务 —— 解决"派开机 20 秒、板子已经跑了"的问题
+
+一次识别任务（板子发 STOP）
+---------------------------
+    拍照 → vision.detect_scene（找球/圆台/排爆桶）
+        → 按 TASK 里的目标挑一个
+        → 回 RSP：把所有识别到的点都报上去，板子自己挑
 """
 import argparse
 import os
 import sys
 import time
 
-from serial_link import SerialLink, SerialTransport, make_fake_pair
+from serial_link import SerialLink, SerialTransport, make_fake_pair, PROTO_VER
 
-# 演示用的控制板模拟器在 ../sim 下，把路径加进来，
-# 否则 `python pi_main.py --demo` 会报 No module named 'stm32_sim'
+# 演示用的控制板模拟器在 ../sim 下
 _SIM_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sim"))
 if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
     sys.path.insert(0, _SIM_DIR)
 
+# 目标高度（mm）—— 和高度的唯一定义处保持一致
+try:
+    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
+        BUCKET_Z as Z_BUCKET
+except Exception:                       # 独立运行时兜底
+    Z_BALL, Z_FRUSTUM, Z_BUCKET = 34.9, 110.0, 25.1
+
+_V2A = None
+
+
+def _vision_to_arm():
+    """有 calib.json 就用真坐标，没有就返回 None（用占位换算）"""
+    global _V2A
+    if _V2A is None:
+        try:
+            from vision_to_arm import VisionToArm
+            _V2A = VisionToArm.load("calib.json")
+        except Exception:
+            _V2A = False
+    return _V2A or None
+
+
+def pixel_to_mm(cx, cy, h_obj=Z_BALL):
+    """像素 → 机械臂基座坐标（mm）
+
+    标定过就用单应矩阵 + 高度补偿；没标定就退回线性占位（不能用于真抓取）。
+    """
+    v = _vision_to_arm()
+    if v is not None:
+        x, y, _ = v.pixel_to_object(cx, cy, h_obj)
+        return x, y
+    return cx * 0.5, cy * 0.5
+
 
 # ---------------- 视觉接口 ----------------
 class CameraStub:
-    """占位相机：真机上换成 cv2.VideoCapture"""
+    """占位相机（只有 --demo 用）"""
 
     def __init__(self):
         self.n = 0
@@ -35,29 +79,45 @@ class CameraStub:
         return "frame%d" % self.n
 
 
-def detect_stub(frame):
-    """占位识别：真机上换成颜色+形状检测"""
-    return None
+def vision_detect(frame):
+    """真实识别：一帧 → {"items": [...], "bucket": {...}}"""
+    from vision import detect_scene
+    return detect_scene(frame)
 
 
 # ---------------- 主控 ----------------
 class PiController:
-    def __init__(self, link, camera, detect, target=("R", "F"),
+    def __init__(self, link, camera=None, detect=None, target=("R", "F"),
                  verbose=True, lease=None):
         self.link = link
         self.camera = camera
         self.lease = lease
-        self.detect = detect
+        self.detect = detect or vision_detect
         self.target_color = target[0]
-        self.target_shape = target[1]
+        self.target_kind = {"B": "ball", "F": "frustum"}.get(target[1])
         self.verbose = verbose
         self.state = "IDLE"
         self.task_done = 0
         self.task_fail = 0
+        self.ready = False
 
     def log(self, *a):
         if self.verbose:
             print("[Pi]", *a)
+
+    # ---------- 启动握手 ----------
+    def handshake(self, retries=None):
+        """发 HELLO 直到板子 ACK —— 板子收到才开始跑路线"""
+        r = self.link.retries if retries is None else retries
+        for i in range(r + 1):
+            ok, seq = self.link.send_reliable("HELLO", PROTO_VER, "1")
+            if ok:
+                self.ready = True
+                self.log("握手成功（HELLO seq=%d）" % seq)
+                return True
+            self.log("握手第 %d 次没回应，重试…" % (i + 1))
+        self.log("握手失败：板子没上电/串口不对，仍继续运行（识别照常）")
+        return False
 
     # ---------- 单步 ----------
     def step(self, timeout=0.02):
@@ -72,10 +132,9 @@ class PiController:
         self.log("收到 %-7s seq=%-3s %s" % (m.type, m.seq, ",".join(m.fields)))
 
         if m.type == "PREP":
-            # 预热相机：不阻塞，任务来了直接用热流
             cam = m.field(0, "M")
             uses = m.field(1, "1")
-            prof = m.field(2, "main")
+            prof = m.field(2, "color")
             try:
                 uses = int(uses)
             except ValueError:
@@ -88,9 +147,9 @@ class PiController:
         if m.type == "ARRIVED":
             self.state = "MOVING"
             ok, _ = self.link.send_reliable("TGT", self.target_color,
-                                            self.target_shape)
+                                            "F" if self.target_kind == "frustum" else "B")
             self.log("上报目标 %s/%s -> %s" %
-                     (self.target_color, self.target_shape,
+                     (self.target_color, self.target_kind,
                       "ACK" if ok else "无响应"))
             self.state = "WAIT_STOP"
 
@@ -101,13 +160,16 @@ class PiController:
             result = m.field(0, "")
             if result == "OK":
                 self.task_done += 1
-                self.state = "IDLE"
             else:
                 self.task_fail += 1
-                self.state = "IDLE"
+            self.state = "IDLE"
+
+        elif m.type == "HELLO":
+            # 板子先开机、反过来问我们 —— 回 ACK 已经自动发过了
+            self.log("板子来问好，回 ACK")
 
     def _grab(self):
-        """取一帧：有租约就走热流（省 1.5s 开相机时间），否则用传进来的相机"""
+        """取一帧：有租约走热流，否则用传进来的相机"""
         if self.lease is not None:
             h = self.lease.acquire(wait_s=1.5)
             if h is None:
@@ -119,37 +181,57 @@ class PiController:
         return self.camera.grab() if self.camera else None
 
     def on_stop(self, idx):
-        """圆盘停稳：拍一帧 -> 判定 -> RSP 多点结果帧"""
+        """圆盘停稳：拍一帧 → 识别 → 回 RSP（所有识别结果的坐标）"""
         self.state = "DETECT"
         frame = self._grab()
-        det = self.detect(frame) if frame is not None else None
         req = int(idx) if str(idx).isdigit() else 0
 
-        if det is None:
-            self.log("工位 %s：没检测到物体 -> RSP EMPTY" % idx)
+        if frame is None:
+            self.log("工位 %s：取不到画面 -> RSP TIMEOUT" % idx)
+            self.link.send_result(req, "TIMEOUT", [])
+            self.state = "WAIT_STOP"
+            return
+
+        try:
+            scene = self.detect(frame)
+        except Exception as e:
+            self.log("识别异常: %s" % e)
+            self.link.send_result(req, "ABORT", [])
+            self.state = "WAIT_STOP"
+            return
+
+        items = scene.get("items") or []
+        bucket = scene.get("bucket")
+        self.log("工位 %s：识别到 %d 个目标%s"
+                 % (idx, len(items), "，排爆桶在 (%d,%d)"
+                    % (bucket["cx"], bucket["cy"]) if bucket else ""))
+
+        # 组装 RSP 记录：(颜色字母, x, y, z, 置信度)
+        from qr.task import COLOR_WORD
+        letter = {v: k for k, v in COLOR_WORD.items()}
+        recs = []
+        for it in items[:3]:
+            z = Z_FRUSTUM if it["kind"] == "frustum" else Z_BALL
+            x, y = pixel_to_mm(it["cx"], it["cy"], z)
+            recs.append((letter.get(it["color"], "?"), x, y, z,
+                         100 if it["kind"] == self.target_kind else 60))
+        if bucket:
+            x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_BUCKET)
+            recs.append(("K", x, y, Z_BUCKET, bucket["conf"]))
+
+        if not recs:
+            self.log("工位 %s：什么都没看到 -> RSP EMPTY" % idx)
             self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
 
-        color, shape, cx, cy = det
-        x, y = pixel_to_mm(cx, cy)
-
-        if color != self.target_color:
-            # 看到了但不是目标：如实上报，判定交给板子
-            self.log("工位 %s：看到 %s/%s，不是目标 -> RSP OK(1 项, conf=0)"
-                     % (idx, color, shape))
-            self.link.send_result(req, "OK", [(color, x, y, 30.0, 0)])
-            self.state = "WAIT_STOP"
-            return
-
-        self.log("工位 %s：命中 %s/%s -> RSP (%.1f, %.1f)" %
-                 (idx, color, shape, x, y))
-        ok, _ = self.link.send_result(req, "OK", [(color, x, y, 30.0, 100)])
+        ok, _ = self.link.send_result(req, "OK", recs)
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
     def run(self, duration=None):
         t0 = time.time()
-        self.link.start_heartbeat()      # 心跳独立线程
+        self.link.start_heartbeat()
+        self.handshake()
         try:
             while True:
                 self.step()
@@ -161,17 +243,9 @@ class PiController:
             self.link.stop_heartbeat()
 
 
-# ---------------- 坐标转换（占位）----------------
-def pixel_to_mm(cx, cy):
-    """真机上换成单应矩阵变换"""
-    return cx * 0.5, cy * 0.5
-
-
 # ---------------- 演示 ----------------
 def demo():
     try:
-        # 这个模块在 ../sim 下（运行时已把该目录加进 sys.path，见文件顶部）。
-        # 静态检查器按"同目录"找当然找不到，所以显式忽略这条导入告警。
         from stm32_sim import McuSim  # type: ignore[import-not-found]
     except ImportError:
         print("找不到 stm32_sim（应该在 car/sim/ 下）")
@@ -183,14 +257,16 @@ def demo():
     mcu = McuSim(b, verbose=False)
     mcu.start()
 
-    # 造一个假识别器：奇数帧看到红圆台，偶数帧看到绿圆台
+    # 假识别器：奇数帧红圆台、偶数帧绿圆台
     seq = {"n": 0}
 
     def fake_detect(frame):
         seq["n"] += 1
-        if seq["n"] % 2 == 1:
-            return ("R", "F", 640, 360)
-        return ("G", "F", 640, 360)
+        color = "red" if seq["n"] % 2 == 1 else "green"
+        return {"items": [{"color": color, "kind": "frustum", "shape": "F",
+                           "cx": 640, "cy": 360, "r": 40, "area": 5000,
+                           "conf": 3}],
+                "bucket": None}
 
     ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "F"))
     ctrl.log("=== 场景开始 ===")
@@ -200,19 +276,15 @@ def demo():
         while time.time() - t < seconds:
             ctrl.step()
 
-    # 1) 小车到位
+    ctrl.handshake()
     mcu.arrived()
     pump()
-    # 1.5) 提前预热相机（模拟板子在移动空档发 PREP）
     mcu.prep("M", 2, "color")
     pump(0.2)
-    # 2) 圆盘停：工位1 是红圆台 -> 应该抓
     mcu.stop_disc(1)
     pump(0.6)
-    # 3) 机械臂完成
     mcu.done("OK")
     pump()
-    # 4) 圆盘停：工位2 是绿圆台 -> 应该 PASS
     mcu.stop_disc(2)
     pump(0.6)
 
@@ -220,6 +292,7 @@ def demo():
     ctrl.log("成功 %d 次，失败 %d 次" % (ctrl.task_done, ctrl.task_fail))
     mcu.stop()
 
+    assert ctrl.ready, "握手应当成功"
     assert ctrl.task_done == 1, "期望成功 1 次"
     assert ctrl.task_fail == 0, "期望失败 0 次"
     print("\n演示通过 ✅")
@@ -229,7 +302,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", default=None)
     ap.add_argument("--target", default="R")
-    ap.add_argument("--shape", default="F")
+    ap.add_argument("--shape", default="F", choices=["B", "F"])
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--lease", action="store_true",
                     help="启用相机租约（PREP 预热 + 热流复用）")
@@ -261,7 +334,7 @@ def main():
         print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
 
     link = SerialLink(SerialTransport(args.port, 115200))
-    ctrl = PiController(link, CameraStub(), detect_stub,
+    ctrl = PiController(link, CameraStub(), None,
                         target=(args.target, args.shape), lease=lease)
     print("主控启动，目标 %s/%s，租约 %s"
           % (args.target, args.shape, "开" if lease else "关"))
