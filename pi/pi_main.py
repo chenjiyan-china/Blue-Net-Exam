@@ -36,10 +36,9 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 
 # 目标高度（mm）—— 和高度的唯一定义处保持一致
 try:
-    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
-        Z_DROP as Z_PLACE
+    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM
 except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM, Z_PLACE = 34.9, 110.0, 65.0
+    Z_BALL, Z_FRUSTUM = 34.9, 110.0
 
 _V2A = None
 
@@ -101,6 +100,14 @@ class PiController:
         self.task_done = 0
         self.task_fail = 0
         self.ready = False
+
+        # 放球点（臂基座系常数）—— 相机跟着臂转，靠视觉测桶不可靠
+        self.place = None
+        try:
+            from place_point import load as _load_place
+            self.place = _load_place()
+        except Exception:
+            pass
 
     def log(self, *a):
         if self.verbose:
@@ -234,21 +241,21 @@ class PiController:
     def _send_place(self, req, bucket=None):
         """把放球点发给板子
 
-        球和桶在轨道两侧、车不动只转臂 —— 所以放球点在臂基座系里是常数。
-        优先用视觉测到的桶心；看不到桶就退回 place.json 里的标定值。
+        ⚠️ 为什么**不用视觉**测桶：
+           相机装在机械臂上、跟着臂转。放球时臂要转到"面向桶"的方向，
+           而这个角度**每颗球都不一样**（中间球 180°，两边的球 160°/200°），
+           相机位姿每次不同 → 观察位标定的单应矩阵不适用。
+           好在小车放球时**不动**，桶在臂基座系里是常数 → 用 place.json。
+
+        bucket 参数保留（将来若能在固定位姿看桶再用），当前忽略。
         """
-        if bucket:
-            x, y = pixel_to_mm(bucket["cx"], bucket["cy"], Z_PLACE)
-            conf, src = bucket["conf"], "视觉"
-        else:
-            from place_point import load as load_place
-            p = load_place()
-            if p is None:
-                return False
-            x, y, conf, src = p["x"], p["y"], 50, "固定点"
-        ok, _ = self.link.send_place(req, x, y, Z_PLACE, conf)
-        self.log("放置点(%s) (%.0f, %.0f) z=%.0f conf=%d -> %s"
-                 % (src, x, y, Z_PLACE, conf, "ACK" if ok else "无响应"))
+        p = self.place
+        if p is None:
+            self.log("没有 place.json，不发 PLACE（先跑 place_point.py --set x y）")
+            return False
+        ok, _ = self.link.send_place(req, p["x"], p["y"], p["z"], 100)
+        self.log("放置点(固定点) (%.0f, %.0f) z=%.0f -> %s"
+                 % (p["x"], p["y"], p["z"], "ACK" if ok else "无响应"))
         return ok
 
     def run(self, duration=None):
@@ -293,6 +300,8 @@ def demo():
                            "conf": 80}}
 
     ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "F"))
+    # 演示里给一个放球点（真机上是 place.json）
+    ctrl.place = {"x": 210.0, "y": -215.0, "z": 65.0}
     ctrl.log("=== 场景开始 ===")
 
     def pump(seconds=0.4):
