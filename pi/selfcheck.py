@@ -57,6 +57,7 @@ def main():
         ("ball_color", "色球识别"),
         ("vision", "视觉总入口"),
         ("bucket", "排爆桶"),
+        ("zone_detect", "安置区"),
         ("qr.task", "二维码解析"),
         ("qr.auto", "解码引擎"),
         ("qr.scan", "扫码工具"),

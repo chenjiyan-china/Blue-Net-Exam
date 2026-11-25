@@ -36,9 +36,10 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 
 # 目标高度（mm）—— 和高度的唯一定义处保持一致
 try:
-    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM
+    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
+        Z_ZONE
 except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM = 34.9, 110.0
+    Z_BALL, Z_FRUSTUM, Z_ZONE = 34.9, 110.0, 10.0
 
 _V2A = None
 
@@ -88,7 +89,8 @@ def vision_detect(frame, palette=None, want=None):
 # ---------------- 主控 ----------------
 class PiController:
     def __init__(self, link, camera=None, detect=None, target=("R", "F"),
-                 verbose=True, lease=None, palette=None):
+                 verbose=True, lease=None, palette=None,
+                 place_mode="bucket", zone_color=None):
         self.link = link
         self.camera = camera
         self.lease = lease
@@ -97,6 +99,9 @@ class PiController:
         self.target_color = target[0]
         self.target_kind = {"B": "ball", "F": "frustum"}.get(target[1])
         self.palette = self._to_words(palette)
+        # 放哪儿：bucket = 排爆桶（小球）；zone = 安置区（圆台）
+        self.place_mode = place_mode
+        self.zone_color = zone_color or None    # 安置区颜色名（red/blue/black）
         try:
             from qr.task import COLOR_WORD
             self.target_word = COLOR_WORD.get(target[0], "")
@@ -233,6 +238,7 @@ class PiController:
 
         best = None
         best_score = -1
+        best_frame = None
         for _ in range(max(self.frames, 1)):
             frame = self._grab()
             if frame is None:
@@ -247,7 +253,7 @@ class PiController:
             hit = sum(1 for it in items if it["color"] == self.target_word)
             score = hit * 10 + len(items)
             if score > best_score:
-                best, best_score = sc, score
+                best, best_score, best_frame = sc, score, frame
 
         if best is None:
             self.log("工位 %s：取不到画面 -> RSP TIMEOUT" % idx)
@@ -274,17 +280,61 @@ class PiController:
                          100 if it["kind"] == self.target_kind else 60))
 
         if not recs:
-            # 只看到桶（说明已经到放置点附近），没有可抓目标
-            self._send_place(req, bucket)
+            # 没有可抓目标（通常是已经到了放置点）
+            self._send_place_any(req, best_frame)
             self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
             self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
 
         ok, _ = self.link.send_result(req, "OK", recs)
-        # 桶是"放进去的容器"：有视觉就用视觉，没有就用标定好的固定点
-        self._send_place(req, bucket)
+        self._send_place_any(req, best_frame)
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+
+    def _send_place_any(self, req, frame=None):
+        """按任务决定放哪儿：小球进排爆桶，圆台进安置区"""
+        if self.place_mode == "zone":
+            return self._send_place_zone(req, frame)
+        return self._send_place(req)
+
+    def _send_place_zone(self, req, frame=None):
+        """安置区：白板上三个黑环，环内小球颜色 = 区号（1 红 / 2 蓝 / 3 黑）
+
+        QR 里的 C（安置区颜色）指的就是"环里那颗球的颜色"。
+        """
+        if frame is None:
+            self.log("安置区：没有画面，跳过 PLACE")
+            return False
+        try:
+            from zone_detect import detect_zones, pick_zone
+        except Exception as e:
+            self.log("安置区模块不可用: %s" % e)
+            return False
+
+        zres = detect_zones(frame)
+        if not zres.get("ok"):
+            self.log("安置区没认全（%s），不发 PLACE" % zres.get("reason"))
+            return False
+        zone_id = self._zone_id()
+        z = pick_zone(zres, zone_id) if zone_id else None
+        if z is None:
+            self.log("安置区里没找到 %s 对应的区，不发 PLACE"
+                     % (self.zone_color or "目标"))
+            return False
+
+        x, y = pixel_to_mm(z["cx"], z["cy"], Z_ZONE)
+        ok, _ = self.link.send_place(req, x, y, Z_ZONE, z["conf"])
+        self.log("放置点(安置区 %d 区) (%.0f, %.0f) z=%.0f -> %s"
+                 % (zone_id, x, y, Z_ZONE, "ACK" if ok else "无响应"))
+        return ok
+
+    def _zone_id(self):
+        """安置区颜色名 → 区号（1 红 / 2 蓝 / 3 黑）"""
+        try:
+            from zone_detect import NAME_TO_ID
+        except Exception:
+            return 0
+        return NAME_TO_ID.get(self.zone_color, 0)
 
     def _send_place(self, req, bucket=None):
         """把放球点发给板子
@@ -401,12 +451,20 @@ def scan_and_report(ctrl, args):
         print("⚠ 二维码内容不认识: %r" % text)
         return None
 
-    ctrl.palette = list(colors)
+    a, b, c = colors          # 排爆物(小球) / 救援目标(圆台) / 安置区
+    ctrl.palette = [a, b, c]
+    ctrl.zone_color = c
     letter_of = {v: k for k, v in COLOR_WORD.items()}
-    fields = [letter_of.get(c, "?") for c in colors]
+    fields = [letter_of.get(x, "?") for x in colors]
     ok, _ = ctrl.link.send_reliable("TASK", *fields)
-    print("扫码结果：%s   发给板子 TASK %s -> %s"
-          % (" / ".join(colors), ",".join(fields), "ACK" if ok else "无响应"))
+    print("扫码结果：排爆物=%s  救援目标=%s  安置区=%s  -> TASK %s (%s)"
+          % (a, b, c, ",".join(fields), "ACK" if ok else "无响应"))
+
+    # 目标色：拿小球任务就用 A，拿圆台任务就用 B
+    want = a if ctrl.target_kind == "ball" else b
+    ctrl.target_color = letter_of.get(want, ctrl.target_color)
+    ctrl.target_word = want
+    print("本局目标：%s（%s）" % (ctrl.target_color, ctrl.target_kind))
     return colors
 
 
@@ -428,6 +486,10 @@ def main():
                          "用来纠正'黄被认成红'这类撞色")
     ap.add_argument("--scan-qr", action="store_true",
                     help="启动时先扫一次二维码（拿到 A/B/C 三个颜色再识别小球）")
+    ap.add_argument("--place-mode", default="bucket", choices=["bucket", "zone"],
+                    help="小球放进排爆桶(bucket) / 圆台放进安置区(zone)")
+    ap.add_argument("--zone-color", default=None,
+                    help="安置区颜色字母（R/B/K），不填就用扫码得到的 C")
     ap.add_argument("--qr-ms", type=int, default=800, help="单帧解码预算(ms)")
     ap.add_argument("--qr-tries", type=int, default=8, help="最多试几帧")
     args = ap.parse_args()
@@ -455,10 +517,11 @@ def main():
     link = SerialLink(SerialTransport(args.port, 115200))
     ctrl = PiController(link, CameraStub(), None,
                         target=(args.target, args.shape), lease=lease,
-                        palette=args.palette)
-    print("主控启动，目标 %s/%s，色板 %s，租约 %s"
-          % (args.target, args.shape, ctrl.palette or "不限",
-             "开" if lease else "关"))
+                        palette=args.palette, place_mode=args.place_mode,
+                        zone_color=args.zone_color)
+    print("主控启动，目标 %s/%s，放置 %s，色板 %s，租约 %s"
+          % (args.target, args.shape, args.place_mode,
+             ctrl.palette or "不限", "开" if lease else "关"))
 
     if args.scan_qr:
         scan_and_report(ctrl, args)

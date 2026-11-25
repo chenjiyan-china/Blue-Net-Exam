@@ -48,6 +48,9 @@ BUCKET_RIM = BUCKET_H                # 桶口高度 ≈ 50.1mm
 Z_DROP = BUCKET_RIM + 15.0           # 放球高度 ≈ 65mm（比桶口高一点，别磕到边）
 BUCKET_TRACK_DIST = 215.0            # 桶中心到轨道中心 21.5cm（场地参数）
 
+# 安置区：白板上三个黑环，环里的小球颜色决定区号（1 红 / 2 蓝 / 3 黑）
+Z_ZONE = 10.0                        # 放到板面上方 10mm（板基本贴地）
+
 
 class VisionToArm:
     def __init__(self, H, cam_height_mm=250.0, cam_ground_xy=(0.0, 0.0),
