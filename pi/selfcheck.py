@@ -51,13 +51,13 @@ def main():
     # 3. 模块导入
     print("\n项目模块")
     modules = [
+        ("colors", "颜色表"),
         ("serial_link", "串口协议"),
         ("camera_conf", "相机角色"),
         ("camera_lease", "相机租约"),
         ("ball_color", "色球识别"),
         ("vision", "视觉总入口"),
         ("bucket", "排爆桶"),
-        ("zone_detect", "安置区"),
         ("qr.task", "二维码解析"),
         ("qr.auto", "解码引擎"),
         ("qr.scan", "扫码工具"),
