@@ -24,7 +24,7 @@
 __all__ = [
     "parse_qr", "describe", "to_message_fields",
     "COLOR_NAME", "COLOR_WORD", "EXPLOSIVE", "RESCUE", "ZONE",
-    "decode_frame",
+    "decode_frame", "take_one",
 ]
 
 _TASK_NAMES = {"parse_qr", "describe", "to_message_fields",
@@ -39,4 +39,7 @@ def __getattr__(name):
     if name == "decode_frame":
         from .auto import decode_frame
         return decode_frame
+    if name == "take_one":
+        from .scan import take_one
+        return take_one
     raise AttributeError("module 'qr' has no attribute %r" % name)

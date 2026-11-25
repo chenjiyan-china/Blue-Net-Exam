@@ -146,9 +146,16 @@ def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
     if frame is None:
         return {"items": [], "bucket": None}
 
-    items = _from_v2(frame, min_area, sat_min, val_min)
-    if len(items) < 2:
-        items = _merge(items, _from_v3(frame, palette))
+    if want == "frustum":
+        # 圆台任务：先走逐色掩膜（能认深蓝/浅蓝/黄/黑），不够再补 v2
+        items = _from_v3(frame, palette)
+        if len(items) < 2:
+            items = _merge(items, _from_v2(frame, min_area, sat_min, val_min))
+    else:
+        # 小球任务：先走"先找球再定色"（只有红绿蓝），不够再用 v3 兜底
+        items = _from_v2(frame, min_area, sat_min, val_min)
+        if len(items) < 2:
+            items = _merge(items, _from_v3(frame, palette))
 
     H = frame.shape[0]
     items = _drop_ignore(items, H)

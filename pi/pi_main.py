@@ -79,10 +79,10 @@ class CameraStub:
         return "frame%d" % self.n
 
 
-def vision_detect(frame, palette=None):
+def vision_detect(frame, palette=None, want=None):
     """真实识别：一帧 → {"items": [...], "bucket": {...}}"""
     from vision import detect_scene
-    return detect_scene(frame, palette=palette)
+    return detect_scene(frame, palette=palette, want=want)
 
 
 # ---------------- 主控 ----------------
@@ -211,9 +211,15 @@ class PiController:
                 else str(p) for p in palette]
 
     def _detect_scene(self, frame):
-        """带色板调用识别（色板能把"黄被认成红"这类歧义纠正过来）"""
-        if self._real_detect and self.palette:
-            return self.detect(frame, palette=self.palette)
+        """带目标类型 + 色板调用识别
+
+        want='ball'    -> 先按"先找球再定色"（红绿蓝）
+        want='frustum' -> 先按逐色掩膜（深蓝/浅蓝/黄/黑）
+        色板能把"黄被认成红"这类歧义纠正过来
+        """
+        if self._real_detect:
+            return self.detect(frame, palette=self.palette,
+                               want=self.target_kind)
         return self.detect(frame)
 
     def on_stop(self, idx):
@@ -376,6 +382,34 @@ def demo():
           % (len(mcu.results), len(mcu.places)))
 
 
+def scan_and_report(ctrl, args):
+    """开局扫一次二维码 → 拿到三个颜色 → 发给板子 → 顺便设好色板
+
+    这就是任务的第 1 步：扫码相机只在开局用这一下，扫完就释放。
+    """
+    from qr.scan import take_one
+    from qr.task import COLOR_WORD, parse_qr
+
+    text, info = take_one(max_ms=args.qr_ms, tries=args.qr_tries)
+    if not text:
+        print("⚠ 没扫到二维码（阶段 %s）—— 继续用 --palette 的默认色板"
+              % info.get("stage"))
+        return None
+
+    colors = parse_qr(text)
+    if not colors:
+        print("⚠ 二维码内容不认识: %r" % text)
+        return None
+
+    ctrl.palette = list(colors)
+    letter_of = {v: k for k, v in COLOR_WORD.items()}
+    fields = [letter_of.get(c, "?") for c in colors]
+    ok, _ = ctrl.link.send_reliable("TASK", *fields)
+    print("扫码结果：%s   发给板子 TASK %s -> %s"
+          % (" / ".join(colors), ",".join(fields), "ACK" if ok else "无响应"))
+    return colors
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", default=None)
@@ -392,6 +426,10 @@ def main():
     ap.add_argument("--palette", default=None,
                     help="本局允许的颜色字母，逗号分隔（如 D,L,Y）；"
                          "用来纠正'黄被认成红'这类撞色")
+    ap.add_argument("--scan-qr", action="store_true",
+                    help="启动时先扫一次二维码（拿到 A/B/C 三个颜色再识别小球）")
+    ap.add_argument("--qr-ms", type=int, default=800, help="单帧解码预算(ms)")
+    ap.add_argument("--qr-tries", type=int, default=8, help="最多试几帧")
     args = ap.parse_args()
 
     if args.demo:
@@ -421,6 +459,10 @@ def main():
     print("主控启动，目标 %s/%s，色板 %s，租约 %s"
           % (args.target, args.shape, ctrl.palette or "不限",
              "开" if lease else "关"))
+
+    if args.scan_qr:
+        scan_and_report(ctrl, args)
+
     ctrl.run()
 
 

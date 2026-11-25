@@ -155,6 +155,63 @@ def _discard_frames(cap, n):
         cap.read()
 
 
+def take_one(dev=None, width=1280, height=720, settle=40, tries=8,
+             max_ms=600, verbose=True):
+    """开一次相机，尽力解出一张二维码，然后**立刻释放相机**
+
+    给 pi_main 的"开局扫码"用：扫完就把相机让出来，后面不用它了。
+
+    返回 (text, info)：解出来 text 是字符串；没解出来 text=None，info 里有原因
+    """
+    import time
+    from qr.auto import decode_frame
+
+    if dev is None:
+        try:
+            from camera_conf import device_for
+            dev = device_for("qr")
+        except Exception:
+            dev = None
+    if dev is None:
+        return None, {"stage": "no-camera", "ms": 0}
+
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        return None, {"stage": "open-fail", "ms": 0}
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    apply_camera_profile(dev)
+    _discard_frames(cap, settle)
+
+    last = {"stage": "no-frame", "ms": 0}
+    try:
+        for _ in range(max(int(tries), 1)):
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            try:
+                from camera_conf import flip_frame
+                frame = flip_frame(frame)
+            except Exception:
+                pass
+            text, info = decode_frame(frame, max_ms=max_ms)
+            last = info
+            if text:
+                if verbose:
+                    print("[QR] 解出来了：%s（%s, %dms）"
+                          % (text, info.get("stage"), info.get("ms", 0)))
+                return text, info
+            time.sleep(0.05)
+    finally:
+        cap.release()
+
+    if verbose:
+        print("[QR] 没解出来（最后阶段 %s）" % last.get("stage"))
+    return None, last
+
+
 def est_distance(ratio, hfov_deg):
     """根据二维码宽度占画面的比例估算距离（米）"""
     if ratio <= 1e-6:
