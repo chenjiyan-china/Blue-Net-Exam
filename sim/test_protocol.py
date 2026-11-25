@@ -225,6 +225,32 @@ def test_place():
         mcu.stop()
 
 
+def test_clear():
+    print("\n[11] CLEAR 安置区清场点（先把环里小球拱出去）")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_clear(5, 180.0, 95.0, 12.0, 77)
+        time.sleep(0.05)
+        check("送达", ok and len(mcu.clears) == 1, str(mcu.clears))
+        if mcu.clears:
+            p = mcu.clears[0]
+            check("请求号回传", p["req_seq"] == 5, str(p["req_seq"]))
+            check("坐标 0.1mm 精度",
+                  abs(p["x"] - 180.0) < 0.06 and abs(p["y"] - 95.0) < 0.06
+                  and abs(p["z"] - 12.0) < 0.06, str(p))
+            check("可信度", p["conf"] == 77, str(p["conf"]))
+        # CLEAR 和 PLACE 互不混淆
+        pi.send_place(6, 181.0, 96.0, 10.0, 70)
+        time.sleep(0.05)
+        check("PLACE 不串到 CLEAR 里", len(mcu.clears) == 1 and len(mcu.places) == 1,
+              "clears=%d places=%d" % (len(mcu.clears), len(mcu.places)))
+    finally:
+        mcu.stop()
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -239,6 +265,7 @@ def main():
     test_resync()
     test_hb_thread()
     test_place()
+    test_clear()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

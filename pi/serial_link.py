@@ -290,6 +290,16 @@ class SerialLink:
                   clamp_int(conf, 0, 100)]
         return self.send_reliable("PLACE", *fields)
 
+    def send_clear(self, req_seq, x, y, z, conf=100):
+        """发"清场"坐标：安置区环里那颗小球，先拱出去再放圆台
+
+        帧: $CLEAR,<seq>,<req_seq>,<x>,<y>,<z>,<conf>  坐标单位 0.1mm
+        """
+        fields = [clamp_int(req_seq, 0, 99999),
+                  clamp_int(x * 10), clamp_int(y * 10), clamp_int(z * 10),
+                  clamp_int(conf, 0, 100)]
+        return self.send_reliable("CLEAR", *fields)
+
     def wait_ack(self, seq, timeout=None):
         """等 ACK；True=收到，False=超时，None=收到 NAK"""
         timeout = self.ack_timeout if timeout is None else timeout

@@ -37,9 +37,9 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 # 目标高度（mm）—— 和高度的唯一定义处保持一致
 try:
     from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
-        Z_ZONE
+        Z_ZONE, Z_CLEAR
 except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM, Z_ZONE = 34.9, 110.0, 10.0
+    Z_BALL, Z_FRUSTUM, Z_ZONE, Z_CLEAR = 34.9, 110.0, 10.0, 12.0
 
 _V2A = None
 
@@ -339,6 +339,12 @@ class PiController:
             return False
 
         x, y = pixel_to_mm(z["cx"], z["cy"], Z_ZONE)
+        # 环里有球：先让板子把它拱出去，再放圆台
+        if z.get("has_ball"):
+            ok_c, _ = self.link.send_clear(req, x, y, Z_CLEAR, z["conf"])
+            self.log("先清场：把 %d 区的 %s 球拱出去 (%.0f, %.0f) -> %s"
+                     % (zone_id, z["name"] or "?", x, y,
+                        "ACK" if ok_c else "无响应"))
         ok, _ = self.link.send_place(req, x, y, Z_ZONE, z["conf"])
         self.log("放置点(安置区 %d 区) (%.0f, %.0f) z=%.0f -> %s"
                  % (zone_id, x, y, Z_ZONE, "ACK" if ok else "无响应"))

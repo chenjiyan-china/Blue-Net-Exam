@@ -61,6 +61,7 @@ class McuSim:
         self.received = []
         self.results = []           # 解析后的 RSP 结果
         self.places = []            # 解析后的 PLACE（放球点）
+        self.clears = []            # 解析后的 CLEAR（安置区清场点）
         self.pi_ready = False       # 收到过 Pi 的 HELLO
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
@@ -98,6 +99,14 @@ class McuSim:
                         self.places.append(p)
                         if self.verbose:
                             print("[MCU] PLACE req=%s 放球点 (%.1f, %.1f, %.1f) "
+                                  "conf=%d" % (p["req_seq"], p["x"], p["y"],
+                                               p["z"], p["conf"]))
+                if m.type == "CLEAR":
+                    p = parse_place(m)
+                    if p is not None:
+                        self.clears.append(p)
+                        if self.verbose:
+                            print("[MCU] CLEAR req=%s 清场点 (%.1f, %.1f, %.1f) "
                                   "conf=%d" % (p["req_seq"], p["x"], p["y"],
                                                p["z"], p["conf"]))
                 if m.type == "RSP":
