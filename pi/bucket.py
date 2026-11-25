@@ -35,8 +35,10 @@ BUCKET_ID = 53.8
 BUCKET_H = 50.1
 
 # 黑色判定
+# ⚠️ 只按亮度判：极暗的像素在 HSV 里 S 反而会是 255（实测桶身 S=251、V=6），
+#    用"饱和度低"去筛黑会把真正的黑板/黑桶全筛掉。
 DARK_V_MAX = 75      # 亮度上限
-DARK_S_MAX = 90      # 饱和度上限（黑色不该有明显色彩）
+DARK_S_MAX = 255     # 饱和度不再限制（保留参数以便现场临时收紧）
 # 形态学
 OPEN_K = 5
 CLOSE_K = 9
@@ -76,7 +78,10 @@ def _score(area, circ, asp, fill, frame_area):
 
 
 def detect_bucket(frame, v_max=None, s_max=None, debug=False):
-    """返回 [(cx, cy, r, area, conf)]，按可信度从高到低"""
+    """返回 [dict(cx,cy,r,w,h,area,conf)]，按可信度从高到低
+
+    w/h 是外接矩形，画"框"要用；r 是外接圆半径，给距离估计用。
+    """
     if frame is None:
         return []
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -122,23 +127,29 @@ def detect_bucket(frame, v_max=None, s_max=None, debug=False):
         (cx, cy), r = cv2.minEnclosingCircle(c)
         conf = _score(area, circ, asp, fill, frame_area)
         if debug:
-            print("  候选 (%3d,%3d) r=%2d area=%5d circ=%.2f asp=%.2f "
+            print("  候选 (%3d,%3d) %dx%d r=%2d area=%5d circ=%.2f asp=%.2f "
                   "fill=%.2f -> conf=%.0f"
-                  % (cx, cy, r, area, circ, asp, fill, conf))
-        out.append((int(cx), int(cy), int(r), int(area), conf))
+                  % (cx, cy, w, h, r, area, circ, asp, fill, conf))
+        out.append({"cx": int(cx), "cy": int(cy), "r": int(r),
+                    "w": int(w), "h": int(h),
+                    "x": int(x), "y": int(y),
+                    "area": int(area), "conf": conf})
 
-    out.sort(key=lambda t: -t[4])
+    out.sort(key=lambda d: -d["conf"])
     return out
 
 
 def annotate(frame, cands, top_only=True):
+    """画框：矩形 + 中心点 + 可信度"""
     vis = frame.copy()
-    for i, (cx, cy, r, area, conf) in enumerate(cands):
+    for i, d in enumerate(cands):
         if top_only and i > 0:
             break
-        cv2.circle(vis, (cx, cy), r, (0, 255, 255), 3)
-        cv2.circle(vis, (cx, cy), 2, (0, 255, 255), -1)
-        cv2.putText(vis, "BUCKET %d" % conf, (max(cx - 40, 4), max(cy - r - 8, 18)),
+        cv2.rectangle(vis, (d["x"], d["y"]),
+                      (d["x"] + d["w"], d["y"] + d["h"]), (0, 255, 255), 2)
+        cv2.circle(vis, (d["cx"], d["cy"]), 3, (0, 200, 255), -1)
+        cv2.putText(vis, "BUCKET %d" % d["conf"],
+                    (max(d["x"], 4), max(d["y"] - 8, 18)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
     return vis
 
@@ -197,14 +208,18 @@ def run_live(args):
             frame = flip_frame(frame, args.flip)
             cands = detect_bucket(frame, args.v_max, args.s_max)
 
-            # 平滑：圈的位置别跳
+            # 平滑：框的位置别跳
             if cands and not args.no_smooth:
-                cur = list(cands[0])
+                cur = cands[0]
                 if smooth is None:
-                    smooth = cur
+                    smooth = dict(cur)
                 else:
-                    smooth = [a + 0.45 * (b - a) for a, b in zip(smooth, cur)]
-                cands = [tuple(int(round(v)) for v in smooth)]
+                    smooth = {k: smooth[k] + 0.45 * (cur[k] - smooth[k])
+                              for k in ("cx", "cy", "r", "w", "h", "x", "y")}
+                d = dict(cur)
+                for k in ("cx", "cy", "r", "w", "h", "x", "y"):
+                    d[k] = int(round(smooth[k]))
+                cands = [d]
 
             vis = annotate(frame, cands)
             last_vis, last_cands = vis, cands
@@ -220,10 +235,10 @@ def run_live(args):
             now = time.time()
             if now - last_report >= 1.0:
                 if cands:
-                    cx, cy, r, area, conf = cands[0]
-                    print("%5.1f fps  桶 (%3d,%3d) r=%2d conf=%d"
-                          % (n / max(now - t0, 1e-6), cx, cy, r, conf),
-                          flush=True)
+                    d = cands[0]
+                    print("%5.1f fps  桶 (%3d,%3d) %dx%d conf=%d"
+                          % (n / max(now - t0, 1e-6), d["cx"], d["cy"],
+                             d["w"], d["h"], d["conf"]), flush=True)
                 else:
                     print("%5.1f fps  没找到桶" % (n / max(now - t0, 1e-6)),
                           flush=True)
@@ -238,9 +253,9 @@ def run_live(args):
 
     print("\n=== 最后一帧 ===")
     if last_cands:
-        cx, cy, r, area, conf = last_cands[0]
-        print("  排爆桶 (%d,%d) r=%d 面积=%d 可信度=%d"
-              % (cx, cy, r, area, conf))
+        d = last_cands[0]
+        print("  排爆桶 (%d,%d) %dx%d 面积=%d 可信度=%d"
+              % (d["cx"], d["cy"], d["w"], d["h"], d["area"], d["conf"]))
     else:
         print("  没找到")
     if args.save and last_vis is not None:
@@ -283,9 +298,10 @@ def main():
     if not cands:
         print("没找到像排爆桶的东西")
         return 1
-    for i, (cx, cy, r, area, conf) in enumerate(cands):
-        print("%d. 中心=(%3d,%3d) r=%2d 面积=%5d 可信度=%d"
-              % (i + 1, cx, cy, r, area, conf))
+    for i, d in enumerate(cands):
+        print("%d. 中心=(%3d,%3d) %dx%d 面积=%5d 可信度=%d"
+              % (i + 1, d["cx"], d["cy"], d["w"], d["h"],
+                 d["area"], d["conf"]))
     if args.save:
         cv2.imwrite(args.save, annotate(img, cands))
         print("标注图:", args.save)

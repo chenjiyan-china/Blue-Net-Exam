@@ -167,9 +167,10 @@ def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
     if with_bucket:
         cands = detect_bucket(frame)
         if cands:
-            cx, cy, r, area, conf = cands[0]
-            bucket = {"cx": cx, "cy": cy, "r": r, "area": area,
-                      "conf": int(conf)}
+            d = cands[0]
+            bucket = {"cx": d["cx"], "cy": d["cy"], "r": d["r"],
+                      "w": d["w"], "h": d["h"], "area": d["area"],
+                      "conf": int(d["conf"])}
 
     return {"items": items, "bucket": bucket}
 
