@@ -360,11 +360,10 @@ def main():
     # 套相机档位，并等自动曝光/白平衡收敛（实测要 ~40 帧）
     if not args.no_preset:
         try:
-            from webcam import CAMERA_PROFILES, apply_camera_preset
+            from camera_conf import PROFILES, apply_profile
             dev = args.src if isinstance(args.src, str) else "/dev/video%s" % args.src
-            if args.profile in CAMERA_PROFILES:
-                apply_camera_preset(dev, CAMERA_PROFILES[args.profile],
-                                    verbose=False)
+            if args.profile in PROFILES:
+                apply_profile(dev, PROFILES[args.profile], verbose=False)
         except Exception as e:
             print("套用相机档位失败（继续用当前参数）: %s" % e)
 

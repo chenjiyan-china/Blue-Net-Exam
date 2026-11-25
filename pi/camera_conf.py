@@ -28,8 +28,7 @@ ROLES = ("color", "qr")
 DEFAULT_INDEX = {"color": 0, "qr": 1}
 
 # v4l2 控制名 → (最小, 最大)
-CTRL_RANGE = {
-    "brightness": (-64, 64),
+CTRL_RANGE = {    "brightness": (-64, 64),
     "contrast": (0, 100),
     "saturation": (0, 100),
     "gamma": (100, 500),
@@ -39,6 +38,29 @@ CTRL_RANGE = {
     "exposure_time_absolute": (50, 10000),
     "power_line_frequency": (0, 2),
 }
+
+# ---------------------------------------------------------------- 相机档位
+# 预览/颜色用的两档（二维码那档在 qr/scan.py::QR_PROFILE）
+_COMMON = dict(
+    auto_exposure=True,     # 自动曝光（手动会过曝）
+    exposure=250,           # 仅 auto_exposure=False 时生效（100µs 单位）
+    auto_wb=True,           # 自动白平衡（本机固定色温偏蓝）
+    wb_temp=6500,           # 仅 auto_wb=False 时生效
+    power_line=1,           # 1 = 50Hz（中国）
+    backlight=0,            # 关背光补偿
+)
+
+PROFILES = {
+    # 通用预览 / 调试
+    "main": dict(_COMMON, brightness=0, contrast=50, saturation=85,
+                 gamma=300, sharpness=60),
+    # 色球识别：饱和度拉满，颜色分离更开
+    "color": dict(_COMMON, brightness=0, contrast=55, saturation=100,
+                  gamma=300, sharpness=60),
+}
+
+# 开相机后丢弃的帧数：等自动曝光/白平衡收敛（实测约 40 帧）
+SETTLE_FRAMES = 40
 
 
 # ---------------------------------------------------------------- 设备发现

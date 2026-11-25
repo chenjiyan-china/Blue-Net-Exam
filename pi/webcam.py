@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 
 # ============================================================
-# 相机档位表（按实测调的，改这里就行）
+# 相机档位从 camera_conf 统一管理（这里只是预览工具，不再自己定义参数）
 #
 # 实测结论（2026-11-20/21，室内白光，640x480 MJPG）：
 #   · 原厂把 brightness 拉到最大 64、gamma 400 → 画面发白、颜色发灰
@@ -40,32 +40,10 @@ import cv2
 #     ⇒ 自动白平衡更准；固定色温只用于"要求稳定"的场景（看路/靶标）
 #   · 手动曝光 1000/2500 都过曝，自动曝光更稳
 # ============================================================
-_COMMON = dict(
-    auto_exposure=True,     # 自动曝光（手动会过曝）
-    exposure=250,           # 仅 auto_exposure=False 时生效（100µs 单位）
-    auto_wb=True,           # 自动白平衡（本机固定色温偏蓝）
-    wb_temp=6500,           # 仅 auto_wb=False 时生效
-    power_line=1,           # 1 = 50Hz（中国），原 2 = 60Hz 会闪
-    backlight=0,            # 原 1，关背光补偿
-)
+from camera_conf import PROFILES, SETTLE_FRAMES   # noqa: E402
 
-# 预览/颜色用的两个档位
-# ⚠️ 二维码档位不在这里 —— 那是另一台相机，参数在 qr_scan.py::QR_PROFILE
-PROFILES = {
-    # 通用预览 / 调试
-    "main": dict(_COMMON, brightness=0, contrast=50, saturation=85,
-                 gamma=300, sharpness=60),
-    # 色球识别：饱和度拉满一点，颜色分离更开
-    "color": dict(_COMMON, brightness=0, contrast=55, saturation=100,
-                  gamma=300, sharpness=60),
-}
-
-# 兼容旧名字（ball_color / camera_lease 还在用）
-CAMERA_PROFILES = PROFILES
+CAMERA_PROFILES = PROFILES          # 兼容旧名字
 CAMERA_PRESET = PROFILES["main"]
-
-# 开相机后丢弃的帧数：等自动曝光/白平衡收敛（实测约 40 帧）
-SETTLE_FRAMES = 40
 
 
 # ---------------------------------------------------------------- 相机参数

@@ -33,13 +33,13 @@ DEFAULT_IDLE = 15.0
 
 
 def _profile_dict(name):
-    """按名字找档位：先颜色/预览（webcam），再扫码（qr_scan）"""
+    """按名字找档位：先颜色/预览（camera_conf），再扫码（qr.scan）"""
     if isinstance(name, dict):
         return name
     try:
-        from webcam import CAMERA_PROFILES
-        if name in CAMERA_PROFILES:
-            return CAMERA_PROFILES[name]
+        from camera_conf import PROFILES
+        if name in PROFILES:
+            return PROFILES[name]
     except Exception:
         pass
     try:

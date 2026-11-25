@@ -12,8 +12,10 @@
 ├── requirements.txt          Python 依赖
 ├── .gitignore
 ├── docs/
-│   ├── protocol_cheatsheet.md   串口协议速查表（v1.1，给电控看）
-│   └── serial_protocol.md       串口协议完整规范
+│   ├── protocol_cheatsheet.md   串口协议速查表（给电控看）
+│   ├── serial_protocol.md       串口协议完整规范
+│   ├── power_loss.md            断电保护与 VSCode 排障
+│   └── file_triage.md           文件分类与上车前清理计划
 ├── pi/                       ★ 树莓派上运行的代码
 │   ├── pi_main.py                状态机主控
 │   ├── serial_link.py            串口协议（RSP 多点帧/去重/独立心跳）
@@ -39,6 +41,8 @@
 │   ├── dual_test.py              双相机硬件联调（测带宽）
 │   ├── car.service               开机自启（systemd 单元）
 │   ├── install_service.sh        安装/卸载自启服务
+│   ├── selfcheck.py              环境自检（依赖/模块/配置/相机/串口）
+│   ├── cleanup_dev.py            上车前清理调试文件
 │   ├── setup_sd_protect.sh       断电保护（commit=600 等）
 │   └── vscode_reset.sh           清理残留的 VSCode Server
 ├── sim/                      本地测试（不需要硬件）
@@ -47,7 +51,10 @@
 │   ├── test_lease.py             相机租约自测（14 项）
 │   └── test_vision.py            坐标变换数值验证
 ├── demo/
-│   └── demo_protocol.py      串口数据包演示（给电控）
+│   ├── demo_protocol.py      串口数据包演示（给电控）
+│   ├── fake_pi.py            假树莓派（电脑上模拟 Pi，给电控测解析）
+│   ├── parse_ref.c           C 语言帧解析参考实现
+│   └── README.md             串口交付包自述（协议讲解 + 上手步骤）
 └── data/
     ├── feat_extract2.py          特征提取（不依赖 OpenCV）
     ├── train_eval2.py            分类规则评估
