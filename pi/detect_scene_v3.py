@@ -244,6 +244,12 @@ def run_live(args):
         print("实时画面: http://<树莓派IP>:%d" % args.port)
     print("实时识别中（Ctrl+C 退出）\n")
 
+    from stabilizer import Stabilizer
+    stab = Stabilizer(min_hits=2, hold=5, alpha=0.45) if not args.no_smooth else None
+    if stab:
+        print("已开启稳定器：连续 2 帧才显示、丢 5 帧内保持、位置做平滑")
+    print()
+
     t0 = time.time()
     n = 0
     last_report = t0
@@ -257,6 +263,8 @@ def run_live(args):
                 continue
             frame = flip_frame(frame, args.flip)
             scene = detect_scene(frame)
+            if stab is not None:
+                scene["items"] = stab.update(scene["items"])
             vis = draw_scene(frame, scene)
             last_vis = vis
             n += 1
@@ -319,6 +327,8 @@ def main():
     ap.add_argument("--save", default=None, help="实时模式退出时存一张标注图")
     ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
                     help="画面翻转（相机倒装用 v；不填按 cameras.json）")
+    ap.add_argument("--no-smooth", action="store_true",
+                    help="关掉稳定器（默认开会去抖/保持/平滑）")
     args = ap.parse_args()
 
     if args.live:

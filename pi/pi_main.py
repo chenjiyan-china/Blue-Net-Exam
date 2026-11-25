@@ -95,6 +95,12 @@ class PiController:
         self.detect = detect or vision_detect
         self.target_color = target[0]
         self.target_kind = {"B": "ball", "F": "frustum"}.get(target[1])
+        try:
+            from qr.task import COLOR_WORD
+            self.target_word = COLOR_WORD.get(target[0], "")
+        except Exception:
+            self.target_word = ""
+        self.frames = 3          # 每次 STOP 拍几帧取最好的一帧
         self.verbose = verbose
         self.state = "IDLE"
         self.task_done = 0
@@ -189,24 +195,38 @@ class PiController:
         return self.camera.grab() if self.camera else None
 
     def on_stop(self, idx):
-        """圆盘停稳：拍一帧 → 识别 → 回 RSP（所有识别结果的坐标）"""
+        """圆盘停稳：拍几帧 → 识别 → 回 RSP（所有识别结果的坐标）
+
+        拍 3 帧取"最好的一帧"：黑色目标亮度卡在阈值附近时，单帧可能整颗丢，
+        多拍两帧能明显减少"这一停什么都没看到"的概率。
+        """
         self.state = "DETECT"
-        frame = self._grab()
         req = int(idx) if str(idx).isdigit() else 0
 
-        if frame is None:
+        best = None
+        best_score = -1
+        for _ in range(max(self.frames, 1)):
+            frame = self._grab()
+            if frame is None:
+                continue
+            try:
+                sc = self.detect(frame)
+            except Exception as e:
+                self.log("识别异常: %s" % e)
+                continue
+            items = sc.get("items") or []
+            # 打分：命中目标色 > 物体数量
+            hit = sum(1 for it in items if it["color"] == self.target_word)
+            score = hit * 10 + len(items)
+            if score > best_score:
+                best, best_score = sc, score
+
+        if best is None:
             self.log("工位 %s：取不到画面 -> RSP TIMEOUT" % idx)
             self.link.send_result(req, "TIMEOUT", [])
             self.state = "WAIT_STOP"
             return
-
-        try:
-            scene = self.detect(frame)
-        except Exception as e:
-            self.log("识别异常: %s" % e)
-            self.link.send_result(req, "ABORT", [])
-            self.state = "WAIT_STOP"
-            return
+        scene = best
 
         items = scene.get("items") or []
         bucket = scene.get("bucket")

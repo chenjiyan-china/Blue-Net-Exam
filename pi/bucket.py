@@ -187,6 +187,7 @@ def run_live(args):
     last_report = t0
     last_vis = None
     last_cands = []
+    smooth = None
     try:
         while True:
             ok, frame = cap.read()
@@ -195,6 +196,16 @@ def run_live(args):
                 continue
             frame = flip_frame(frame, args.flip)
             cands = detect_bucket(frame, args.v_max, args.s_max)
+
+            # 平滑：圈的位置别跳
+            if cands and not args.no_smooth:
+                cur = list(cands[0])
+                if smooth is None:
+                    smooth = cur
+                else:
+                    smooth = [a + 0.45 * (b - a) for a, b in zip(smooth, cur)]
+                cands = [tuple(int(round(v)) for v in smooth)]
+
             vis = annotate(frame, cands)
             last_vis, last_cands = vis, cands
             n += 1
@@ -254,6 +265,7 @@ def main():
     ap.add_argument("--duration", type=float, default=0)
     ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
                     help="画面翻转（相机倒装用 v；不填按 cameras.json）")
+    ap.add_argument("--no-smooth", action="store_true", help="关掉位置平滑")
     args = ap.parse_args()
 
     if args.live:
