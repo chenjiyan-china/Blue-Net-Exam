@@ -200,8 +200,8 @@ python3 qr_scan.py           # 自动用 qr
 ### 实时识别（三个工具，都能看网页）
 
 ```bash
-# 圆台（球画绿圈 / 圆台画青框），默认 8093
-python3 detect_scene_v3.py --live --serve
+# 圆台（只认圆台，球和桶都不管），默认 8093
+python3 detect_scene_v3.py --live --serve --colors D,L,Y
 
 # 小球，默认 8093（复用 ball_color 的预览服务）
 python3 ball_color.py --serve
@@ -213,6 +213,13 @@ python3 bucket.py --live --serve
 python3 detect_scene_v3.py --live --duration 5 --save fr.jpg
 python3 bucket.py         --live --duration 5 --save bucket.jpg
 ```
+
+**`--colors` 很重要**：现场光线偏暖时"黄"会落到 H≈5（红的范围里），
+给出本局颜色集合（如 `D,L,Y`）后，程序会把红+黄合成一个"暖色"掩膜，
+既框得全又不会把黄认成红。`pi_main` 用同样的机制：`--palette D,L,Y`。
+
+**挡掉夹爪**：画面最下面 10%（`IGNORE_BOTTOM_FRAC`）默认不参与识别，
+机械臂夹爪的手指就压在那条线上。
 
 > ⚠️ **画面上下翻转**：相机倒装，`camera_conf.FLIP = "v"` 已默认打开，
 > 所有工具和运行时都会自动翻转。换成正装就把 `FLIP` 改成 `"none"`，

@@ -79,22 +79,24 @@ class CameraStub:
         return "frame%d" % self.n
 
 
-def vision_detect(frame):
+def vision_detect(frame, palette=None):
     """真实识别：一帧 → {"items": [...], "bucket": {...}}"""
     from vision import detect_scene
-    return detect_scene(frame)
+    return detect_scene(frame, palette=palette)
 
 
 # ---------------- 主控 ----------------
 class PiController:
     def __init__(self, link, camera=None, detect=None, target=("R", "F"),
-                 verbose=True, lease=None):
+                 verbose=True, lease=None, palette=None):
         self.link = link
         self.camera = camera
         self.lease = lease
         self.detect = detect or vision_detect
+        self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
         self.target_kind = {"B": "ball", "F": "frustum"}.get(target[1])
+        self.palette = self._to_words(palette)
         try:
             from qr.task import COLOR_WORD
             self.target_word = COLOR_WORD.get(target[0], "")
@@ -194,6 +196,26 @@ class PiController:
             return frame if ok else None
         return self.camera.grab() if self.camera else None
 
+    @staticmethod
+    def _to_words(palette):
+        """把 ['D','L','Y'] 或 'darkblue,lightblue' 统一成颜色名列表"""
+        if not palette:
+            return None
+        if isinstance(palette, str):
+            palette = [p for p in palette.replace(",", " ").split() if p]
+        try:
+            from qr.task import COLOR_WORD
+        except Exception:
+            COLOR_WORD = {}
+        return [COLOR_WORD.get(str(p).upper()[:1], str(p)) if len(str(p)) <= 2
+                else str(p) for p in palette]
+
+    def _detect_scene(self, frame):
+        """带色板调用识别（色板能把"黄被认成红"这类歧义纠正过来）"""
+        if self._real_detect and self.palette:
+            return self.detect(frame, palette=self.palette)
+        return self.detect(frame)
+
     def on_stop(self, idx):
         """圆盘停稳：拍几帧 → 识别 → 回 RSP（所有识别结果的坐标）
 
@@ -210,7 +232,7 @@ class PiController:
             if frame is None:
                 continue
             try:
-                sc = self.detect(frame)
+                sc = self._detect_scene(frame)
             except Exception as e:
                 self.log("识别异常: %s" % e)
                 continue
@@ -367,6 +389,9 @@ def main():
     ap.add_argument("--cam-role", default="color", choices=["color", "qr"],
                     help="用哪台相机做识别")
     ap.add_argument("--profile", default="color", help="相机档位 main/color/qr")
+    ap.add_argument("--palette", default=None,
+                    help="本局允许的颜色字母，逗号分隔（如 D,L,Y）；"
+                         "用来纠正'黄被认成红'这类撞色")
     args = ap.parse_args()
 
     if args.demo:
@@ -391,9 +416,11 @@ def main():
 
     link = SerialLink(SerialTransport(args.port, 115200))
     ctrl = PiController(link, CameraStub(), None,
-                        target=(args.target, args.shape), lease=lease)
-    print("主控启动，目标 %s/%s，租约 %s"
-          % (args.target, args.shape, "开" if lease else "关"))
+                        target=(args.target, args.shape), lease=lease,
+                        palette=args.palette)
+    print("主控启动，目标 %s/%s，色板 %s，租约 %s"
+          % (args.target, args.shape, ctrl.palette or "不限",
+             "开" if lease else "关"))
     ctrl.run()
 
 

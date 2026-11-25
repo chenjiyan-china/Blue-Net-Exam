@@ -21,21 +21,37 @@ import cv2
 import numpy as np
 
 COLORS = {
-    "red":    {"draw": (0, 0, 255), "ranges": [((0, 120, 70), (10, 255, 255)),
-                                              ((170, 120, 70), (180, 255, 255))]},
-    "green":  {"draw": (0, 255, 0), "ranges": [((40, 80, 50), (85, 255, 255))]},
-    "blue":   {"draw": (255, 0, 0), "ranges": [((95, 100, 50), (130, 255, 255))]},
-    "yellow": {"draw": (0, 255, 255), "ranges": [((20, 100, 100), (35, 255, 255))]},
+    # 色相区间互不重叠（一个像素只归属一种颜色），避免"黄红都算"
+    # 现场光线偏暖时黄色会掉到 H≈6，所以黄的起点压到 5，红只留 0~5 和 162~180
+    "red":    {"draw": (0, 0, 255), "ranges": [((0, 110, 60), (5, 255, 255)),
+                                              ((162, 110, 60), (180, 255, 255))]},
+    "yellow": {"draw": (0, 255, 255), "ranges": [((5, 175, 60), (35, 255, 255))]},
+    "green":  {"draw": (0, 255, 0), "ranges": [((35, 80, 50), (88, 255, 255))]},
+    "blue":   {"draw": (255, 0, 0), "ranges": [((88, 100, 50), (132, 255, 255))]},
     "black":  {"draw": (160, 160, 160), "ranges": [((0, 0, 0), (180, 70, 60))]},
 }
+
+# 蓝色按亮度再分浅/深（两者饱和度都拉满，只能靠 V 分）
+BLUE_SPLIT_V = 130
+BLUE_LIGHT = "lightblue"
+BLUE_DARK = "darkblue"
 
 # ---- 合理性闸门（先筛"像不像一个物体"，再判"是什么"）----
 GATE_FILL_MIN = 0.45      # 填充率太低 = 碎块/电缆
 GATE_ASP_MIN = 0.35
 GATE_ASP_MAX = 2.50
 GATE_AREA_FRAC_MIN = 0.006    # 占全图比例；比赛现场需按实际距离重调
-GATE_AREA_FRAC_MAX = 0.35
+GATE_AREA_FRAC_MAX = 0.18     # 再大就是桌面/墙面，不是目标
 BLACK_ASP_MAX = 1.70      # 黑色额外限制：电缆又细又长
+
+# 锥度闸门：w20/w80（上宽/下宽）。圆台明显收口，球接近 1.0
+TAPER_FRUSTUM_MAX = 0.90      # ≤ 这个值 = 上窄下宽 -> 圆台
+TAPER_FRUSTUM_MIN = 1.11      # ≥ 这个值 = 上宽下窄 -> 也是圆台（倒着放）
+TAPER_HARD_MIN = 0.50         # 超出这个范围就是畸形块（多半是桌面/阴影）
+TAPER_HARD_MAX = 2.00
+
+# 画面最下面这条带子不算目标（机械臂夹爪常年在这里）
+IGNORE_BOTTOM_FRAC = 0.90
 
 
 def build_mask(hsv, ranges):
@@ -87,6 +103,8 @@ def features(mask, c):
     return dict(x=x, y=y, w=w, h=h, cx=int(x + w / 2), cy=int(y + h / 2),
                 area=area, asp=w / h, fill=area / (w * h),
                 bulge=w50 / ((w20 + w80) / 2),
+                w20=w20, w50=w50, w80=w80,
+                taper=w20 / w80 if w80 else 1.0,
                 solidity=area / ha if ha > 0 else 0, contour=c)
 
 
@@ -105,44 +123,105 @@ def plausible(d, img_area, color):
 
 
 def classify(d):
-    score = 0
-    score += 1 if d["bulge"] >= 1.12 else 0
-    score += 1 if d["fill"] >= 0.70 else 0
-    score += 1 if d["asp"] >= 0.95 else 0
-    return ("ball" if score >= 2 else "frustum"), score
+    """判球 / 圆台 —— 主要看"锥度"
+
+    实测（现场三个圆台，640x480）：
+        深蓝 w20/w80=0.85  浅蓝 0.69  黄 0.74
+        球接近 1.00
+    所以锥度一旦明显偏离 1，就是圆台；只有"上下差不多宽 + 填得满 + 够圆"才算球。
+    """
+    taper = d.get("taper", 1.0)
+    if taper < TAPER_HARD_MIN or taper > TAPER_HARD_MAX:
+        return "other", 0          # 畸形块：桌面/阴影/多目标粘连
+    if taper <= TAPER_FRUSTUM_MAX or taper >= TAPER_FRUSTUM_MIN:
+        return "frustum", 3
+    if d["fill"] >= 0.72 and 0.85 <= d["asp"] <= 1.18 and d["bulge"] >= 1.05:
+        return "ball", 3
+    return "frustum", 1
 
 
-def detect_frame(img, use_platform=False):
+def blue_split(hsv, d):
+    """蓝色再分浅蓝/深蓝：取目标区域里 V 的均值"""
+    m = np.zeros(hsv.shape[:2], np.uint8)
+    cv2.drawContours(m, [d["contour"]], -1, 255, -1)
+    v = cv2.mean(hsv[:, :, 2], mask=m)[0]
+    return (BLUE_LIGHT if v >= BLUE_SPLIT_V else BLUE_DARK), int(v)
+
+
+def detect_frame(img, use_platform=False, want="frustum", ignore_bottom=None,
+                 palette=None):
     """一帧 BGR → [dict(color, kind, cx, cy, w, h, area, ...)]
 
-    这是本模块的"可复用入口"：不做读写文件，方便被 pi_main / vision.py 调用。
+    want = "frustum"（默认，只认圆台）/ "all"（球和圆台都认）
+    ignore_bottom：画面底部忽略比例，默认 IGNORE_BOTTOM_FRAC（挡掉机械臂夹爪）
+    palette：本局允许的颜色。现场光偏暖时"黄"会落到 H≈5（红的范围），
+             给了色板就把红+黄合成一个"暖色"掩膜，盒子才框得全
     """
     if img is None:
         return []
     H, W = img.shape[:2]
     img_area = H * W
+    y_lim = H * (IGNORE_BOTTOM_FRAC if ignore_bottom is None else ignore_bottom)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     plat = find_platform(hsv) if use_platform else None
     found = []
 
-    for name, cfg in COLORS.items():
+    colors = COLORS
+    if palette and "yellow" in palette and "red" not in palette:
+        colors = dict(COLORS)
+        colors["yellow"] = {
+            "draw": COLORS["yellow"]["draw"],
+            "ranges": COLORS["yellow"]["ranges"] + COLORS["red"]["ranges"],
+        }
+        colors.pop("red", None)     # 已经并进黄色，别再单独出一份
+
+    for name, cfg in colors.items():
         m = build_mask(hsv, cfg["ranges"])
         cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL,
                                    cv2.CHAIN_APPROX_SIMPLE)
         if not cnts:
             continue
-        c = max(cnts, key=cv2.contourArea)
-        d = features(m, c)
-        if d is None:
-            continue
-        if plat is not None and plat[min(d["cy"], H - 1), min(d["cx"], W - 1)] == 0:
-            continue
-        ok, why = plausible(d, img_area, name)
-        if not ok:
-            continue
-        kind, score = classify(d)
-        d.update(color=name, kind=kind, score=score)
-        found.append(d)
+        # 同一颜色可能有多个目标（比如两个蓝色圆台）——不能只取最大的那个
+        cands = []
+        for c in cnts:
+            d = features(m, c)
+            if d is None:
+                continue
+            if d["cy"] >= y_lim:            # 夹爪区域
+                continue
+            if plat is not None and plat[min(d["cy"], H - 1),
+                                        min(d["cx"], W - 1)] == 0:
+                continue
+            ok, _why = plausible(d, img_area, name)
+            if not ok:
+                continue
+            kind, score = classify(d)
+            if want == "frustum" and kind != "frustum":
+                continue
+            d.update(kind=kind, score=score)
+            cands.append(d)
+
+        # 面积大的优先，重叠的只留一个（同一目标被拆成几块时去重）
+        cands.sort(key=lambda t: -t["area"])
+        keep = []
+        for d in cands:
+            dup = False
+            for k in keep:
+                dist = ((d["cx"] - k["cx"]) ** 2 + (d["cy"] - k["cy"]) ** 2) ** 0.5
+                if dist < 0.5 * max(d["w"], d["h"], k["w"], k["h"]):
+                    dup = True
+                    break
+            if not dup:
+                keep.append(d)
+
+        for d in keep:
+            color = name
+            if name == "blue":
+                color, _v = blue_split(hsv, d)
+            d.update(color=color)
+            found.append(d)
+
+    found.sort(key=lambda t: t["cx"])
     return found
 
 
@@ -150,20 +229,16 @@ def process(path, outdir, use_platform):
     img = cv2.imread(path)
     if img is None:
         return []
-    found = detect_frame(img, use_platform)
+    found = detect_frame(img, use_platform, want="frustum")
     vis = img.copy()
 
     for d in found:
         cfg = COLORS.get(d["color"], {"draw": (0, 255, 0)})
-        if d["kind"] == "ball":
-            cv2.circle(vis, (d["cx"], d["cy"]), int(max(d["w"], d["h"]) / 2),
-                       cfg["draw"], 3)
-        else:
-            cv2.rectangle(vis, (d["x"], d["y"]),
-                          (d["x"] + d["w"], d["y"] + d["h"]), cfg["draw"], 3)
-        cv2.putText(vis, "%s:%s" % (d["color"], d["kind"]),
+        cv2.rectangle(vis, (d["x"], d["y"]),
+                      (d["x"] + d["w"], d["y"] + d["h"]), cfg["draw"], 3)
+        cv2.putText(vis, "%s:taper %.2f" % (d["color"], d["taper"]),
                     (d["x"], max(d["y"] - 8, 20)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.62, cfg["draw"], 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, cfg["draw"], 2)
 
     cv2.imwrite(os.path.join(outdir, os.path.basename(path)), vis)
     return found
@@ -171,41 +246,66 @@ def process(path, outdir, use_platform):
 
 # ================================================================ 实时
 DRAW = {
-    "ball":    (0, 255, 0),       # 球：绿圈
     "frustum": (255, 255, 0),     # 圆台：青框
 }
-BUCKET_DRAW = (0, 200, 255)       # 排爆桶：橙圈
+COLOR_DRAW = {
+    "red": (0, 0, 255),
+    "yellow": (0, 255, 255),
+    "green": (0, 255, 0),
+    "lightblue": (255, 200, 0),
+    "darkblue": (255, 0, 0),
+    "black": (200, 200, 200),
+}
 
 
-def draw_scene(frame, scene, show_bucket=True):
-    """把 vision.detect_scene 的结果画到图上：球画圈、圆台画框"""
+def draw_scene(frame, scene):
+    """只画圆台：每个圆台画框 + 颜色 + 锥度"""
     vis = frame.copy()
     for it in scene.get("items", []):
-        col = DRAW.get(it["kind"], (200, 200, 200))
-        if it["kind"] == "ball":
-            cv2.circle(vis, (it["cx"], it["cy"]), it["r"], col, 2)
-        else:
-            w = it.get("w") or it["r"] * 2
-            h = it.get("h") or it["r"] * 2
-            x0 = int(it["cx"] - w / 2)
-            y0 = int(it["cy"] - h / 2)
-            cv2.rectangle(vis, (x0, y0), (x0 + w, y0 + h), col, 2)
-        label = "%s %s" % (it["color"], it["kind"])
-        cv2.putText(vis, label, (max(it["cx"] - 40, 2),
-                                 max(it["cy"] - it["r"] - 6, 16)),
+        if it.get("kind") != "frustum":
+            continue
+        col = COLOR_DRAW.get(it["color"], DRAW["frustum"])
+        w = it.get("w") or it["r"] * 2
+        h = it.get("h") or it["r"] * 2
+        x0 = int(it["cx"] - w / 2)
+        y0 = int(it["cy"] - h / 2)
+        cv2.rectangle(vis, (x0, y0), (x0 + w, y0 + h), col, 2)
+        label = "%s" % it["color"]
+        if it.get("taper") is not None:
+            label += " t%.2f" % it["taper"]
+        cv2.putText(vis, label, (max(x0, 2), max(y0 - 6, 16)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
-
-    b = scene.get("bucket")
-    if show_bucket and b:
-        cv2.circle(vis, (b["cx"], b["cy"]), b["r"], BUCKET_DRAW, 2)
-        cv2.putText(vis, "BUCKET %d" % b["conf"],
-                    (max(b["cx"] - 40, 2), max(b["cy"] - b["r"] - 6, 16)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, BUCKET_DRAW, 2)
     return vis
 
 
+def to_items(found, frame=None):
+    """把 detect_frame 的结果转成 vision 那套统一格式（带 r/taper/HSV）"""
+    hsv_img = None
+    if frame is not None:
+        hsv_img = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    out = []
+    for d in found:
+        w, h = int(d["w"]), int(d["h"])
+        cx, cy = int(d["cx"]), int(d["cy"])
+        hsv_mean = (0, 0, 0)
+        if hsv_img is not None:
+            x0, y0 = max(cx - w // 2, 0), max(cy - h // 2, 0)
+            roi = hsv_img[y0:y0 + h, x0:x0 + w]
+            if roi.size:
+                m = roi.reshape(-1, 3).mean(axis=0)
+                hsv_mean = (int(m[0]), int(m[1]), int(m[2]))
+        out.append({"color": d["color"], "kind": d["kind"], "shape": "F",
+                    "cx": cx, "cy": cy,
+                    "r": int(max(w, h) / 2),
+                    "w": w, "h": h, "area": int(d["area"]),
+                    "conf": int(d.get("score", 1)),
+                    "taper": round(float(d.get("taper", 1.0)), 3),
+                    "hsv": hsv_mean})
+    return out
+
+
 def run_live(args):
-    """实时识别：摄像头 → 框出圆台（顺便标球和桶）"""
+    """实时识别：摄像头 → 只框圆台"""
     import threading
     import time
     from http.server import ThreadingHTTPServer
@@ -248,6 +348,16 @@ def run_live(args):
     stab = Stabilizer(min_hits=2, hold=5, alpha=0.45) if not args.no_smooth else None
     if stab:
         print("已开启稳定器：连续 2 帧才显示、丢 5 帧内保持、位置做平滑")
+
+    palette = None
+    if args.colors:
+        try:
+            from qr.task import COLOR_WORD
+        except Exception:
+            COLOR_WORD = {}
+        palette = [COLOR_WORD.get(c.strip().upper()[:1], c.strip())
+                   for c in args.colors.replace(" ", ",").split(",") if c.strip()]
+        print("色板：%s" % palette)
     print()
 
     t0 = time.time()
@@ -262,9 +372,14 @@ def run_live(args):
                 time.sleep(0.01)
                 continue
             frame = flip_frame(frame, args.flip)
-            scene = detect_scene(frame)
+            items = to_items(detect_frame(frame, want="frustum",
+                                          palette=palette), frame)
+            if palette:
+                from vision import _snap_palette
+                items = _snap_palette(items, palette)
             if stab is not None:
-                scene["items"] = stab.update(scene["items"])
+                items = stab.update(items)
+            scene = {"items": items}
             vis = draw_scene(frame, scene)
             last_vis = vis
             n += 1
@@ -279,14 +394,10 @@ def run_live(args):
 
             now = time.time()
             if now - last_report >= 1.0:
-                items = scene["items"]
-                fr = [it for it in items if it["kind"] == "frustum"]
-                bl = [it for it in items if it["kind"] == "ball"]
-                print("颜色相机 %5.1f fps  圆台 %d  球 %d  桶 %s"
-                      % (n / max(now - t0, 1e-6), len(fr), len(bl),
-                         ("(%d,%d)" % (scene["bucket"]["cx"],
-                                       scene["bucket"]["cy"]))
-                         if scene["bucket"] else "-"), flush=True)
+                print("%5.1f fps  圆台 %d  %s"
+                      % (n / max(now - t0, 1e-6), len(items),
+                         "  ".join("%s(%d,%d)" % (it["color"], it["cx"], it["cy"])
+                                   for it in items) or "-"), flush=True)
                 last_report = now
 
             if args.duration and now - t0 >= args.duration:
@@ -297,13 +408,12 @@ def run_live(args):
         cap.release()
 
     print("\n=== 最后一帧 ===")
+    if not last_scene["items"]:
+        print("  没有圆台")
     for it in last_scene["items"]:
-        print("  %-9s %-7s (%3d,%3d) w=%d h=%d conf=%d"
-              % (it["color"], it["kind"], it["cx"], it["cy"],
-                 it.get("w", 0), it.get("h", 0), it["conf"]))
-    if last_scene["bucket"]:
-        b = last_scene["bucket"]
-        print("  排爆桶 (%d,%d) r=%d conf=%d" % (b["cx"], b["cy"], b["r"], b["conf"]))
+        print("  %-9s (%3d,%3d) %dx%d taper=%.2f conf=%d"
+              % (it["color"], it["cx"], it["cy"], it.get("w", 0),
+                 it.get("h", 0), it.get("taper", 1.0), it["conf"]))
     if args.save and last_vis is not None:
         cv2.imwrite(args.save, last_vis)
         print("标注图:", args.save)
@@ -329,6 +439,9 @@ def main():
                     help="画面翻转（相机倒装用 v；不填按 cameras.json）")
     ap.add_argument("--no-smooth", action="store_true",
                     help="关掉稳定器（默认开会去抖/保持/平滑）")
+    ap.add_argument("--colors", default=None,
+                    help="本局有哪几种颜色，逗号分隔（如 D,L,Y）；"
+                         "用来纠正'黄被认成红'这类撞色")
     args = ap.parse_args()
 
     if args.live:

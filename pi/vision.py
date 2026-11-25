@@ -63,29 +63,57 @@ def _from_v2(frame, min_area, sat_min, val_min):
     return items
 
 
-def _from_v3(frame):
-    """第二路：逐色掩膜 + 闸门（背景本身颜色很重时更靠得住）"""
-    import cv2
-    hsv_img = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    items = []
-    for d in detect_frame(frame):
-        w, h = int(d["w"]), int(d["h"])
-        cx, cy = int(d["cx"]), int(d["cy"])
-        x0, y0 = max(cx - w // 2, 0), max(cy - h // 2, 0)
-        roi = hsv_img[y0:y0 + h, x0:x0 + w]
-        if roi.size:
-            m = roi.reshape(-1, 3).mean(axis=0)
-            hsv_mean = (int(m[0]), int(m[1]), int(m[2]))
-        else:
-            hsv_mean = (0, 0, 0)
-        items.append({"color": d["color"], "kind": d["kind"],
-                      "shape": SHAPE_CODE.get(d["kind"], "?"),
-                      "cx": cx, "cy": cy,
-                      "r": int(max(w, h) / 2),
-                      "w": w, "h": h, "area": int(d["area"]),
-                      "conf": int(d.get("score", 1)),
-                      "hsv": hsv_mean})
-    return items
+def _from_v3(frame, palette=None):
+    """第二路：逐色掩膜 + 闸门（背景本身颜色很重时更靠得住）
+
+    want="all"：这里两路要互补，球也要，所以不能只取圆台
+    """
+    from detect_scene_v3 import to_items
+    return to_items(detect_frame(frame, want="all", palette=palette), frame)
+
+
+# 颜色的参考色相（用于"按任务色板校正"）
+HUE_REF = {"red": 0, "yellow": 25, "green": 60, "blue": 110,
+           "lightblue": 105, "darkblue": 118}
+
+
+def _snap_palette(items, palette):
+    """把颜色"就近吸附"到任务给的颜色集合里
+
+    现场光线偏暖时黄色可能落到 H≈6，和红色撞车 —— 但只要知道本局只有
+    {浅蓝, 深蓝, 黄} 三种颜色，就能把 H≈6 判成黄而不是红。
+    """
+    if not palette:
+        return items
+    pal = [p for p in palette if p in HUE_REF]
+    if not pal:
+        return items
+    out = []
+    for it in items:
+        c = it["color"]
+        if c in palette or c not in HUE_REF or not it.get("hsv"):
+            out.append(it)
+            continue
+        h = it["hsv"][0]
+        best, bd = None, 999
+        for p in pal:
+            ref = HUE_REF[p]
+            d = min(abs(h - ref), 180 - abs(h - ref))
+            if d < bd:
+                best, bd = p, d
+        if best and bd <= 28:
+            it = dict(it)
+            it["color"] = best
+            it["snapped_from"] = c
+        out.append(it)
+    return out
+
+
+def _drop_ignore(items, height, bottom_frac=None):
+    """丢掉画面最下面的目标（机械臂夹爪常年在那儿）"""
+    from detect_scene_v3 import IGNORE_BOTTOM_FRAC
+    lim = height * (IGNORE_BOTTOM_FRAC if bottom_frac is None else bottom_frac)
+    return [it for it in items if it["cy"] < lim]
 
 
 def _merge(primary, extra):
@@ -105,24 +133,28 @@ def _merge(primary, extra):
 
 
 def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
-                 val_min=50):
+                 val_min=50, palette=None, want=None):
     """一帧 → {"items": [...], "bucket": {...}|None}
+
+    palette : 本局允许的颜色集合（如 ["darkblue","lightblue","yellow"]），
+              用来把"黄/红撞色"这类歧义按任务色板纠正
+    want    : "frustum" 只留圆台 / "ball" 只留球 / None 全都要
 
     with_bucket 默认关：排爆桶在**另一个任务点**，抓球的时候画面里根本没有，
     每帧跑一遍只会白花时间、还可能把暗角误判成桶。
-    需要时（专门的桶任务）显式传 with_bucket=True。
-
-    两路识别取长补短：
-      ① 先按"饱和+够亮"找球（对反光稳）—— 背景是白/灰时最准
-      ② 如果 ① 找得少（<2 个），再跑一遍"逐色掩膜+闸门"兜底
-         —— 背景是木桌/黄地面时，① 会把整幅连成一块，② 反而能挑出来
     """
     if frame is None:
         return {"items": [], "bucket": None}
 
     items = _from_v2(frame, min_area, sat_min, val_min)
     if len(items) < 2:
-        items = _merge(items, _from_v3(frame))
+        items = _merge(items, _from_v3(frame, palette))
+
+    H = frame.shape[0]
+    items = _drop_ignore(items, H)
+    items = _snap_palette(items, palette)
+    if want:
+        items = [it for it in items if it["kind"] == want]
 
     bucket = None
     if with_bucket:

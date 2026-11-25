@@ -25,8 +25,8 @@
 import math
 
 DEFAULT_ALPHA = 0.4      # EMA 系数：越小越平滑（但跟得慢）
-DEFAULT_MIN_HITS = 2     # 连续几帧才显示
-DEFAULT_HOLD = 6         # 丢多少帧后消失
+DEFAULT_MIN_HITS = 2     # 连续几帧才显示，调大更稳但更迟钝，调小更快但易闪
+DEFAULT_HOLD = 6         # 丢多少帧后消失，调大丢帧后留更久，调小丢帧后消失更快
 DEFAULT_MAX_DIST = 80    # 同一目标两帧之间的最大位移（px）
 
 
