@@ -42,15 +42,19 @@ import numpy as np
 # ---------------- 颜色阈值（OpenCV HSV: H 0-180）----------------
 # 小球只有三种颜色：红 / 绿 / 蓝
 # （深蓝、浅蓝、黄、黑是**圆台**的颜色，在 detect_scene_v3.py 里，不要混进来）
-# 实测(640x480, 室内白光): 绿 H59 S74 V143 / 红 H175 S138 V173 / 蓝 H110 S128 V146
+#
+# 区间故意放宽、且首尾相接：
+#   现场光偏暖，红球实测能到 H=20~25（看着像橙），窄区间会让它一帧进一帧出，
+#   画面就"闪"。小球任务里没有黄色，所以 0~35 全算红，绿从 35 起。
+# 实测(640x480, 室内白光): 蓝 H114 / 绿 H56 / 红 H25
 COLORS = {
     "red":    {"bgr": (0, 0, 255),
-               "ranges": [((0, 110, 60), (10, 255, 255)),
-                          ((165, 110, 60), (180, 255, 255))]},
+               "ranges": [((0, 110, 60), (35, 255, 255)),
+                          ((160, 110, 60), (180, 255, 255))]},
     "green":  {"bgr": (0, 255, 0),
-               "ranges": [((40, 55, 50), (85, 255, 255))]},
+               "ranges": [((35, 55, 50), (90, 255, 255))]},
     "blue":   {"bgr": (255, 0, 0),
-               "ranges": [((95, 110, 120), (130, 255, 255))]},
+               "ranges": [((90, 110, 100), (135, 255, 255))]},
 }
 
 # 小球任务允许的颜色名（给串口 RSP 用）
@@ -198,12 +202,30 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55,
     return dets
 
 
+def _to_ball_colors(dets):
+    """把任何颜色名强制归到红/绿/蓝（小球只有这三种）
+
+    兜底路径（逐色掩膜）会给出 lightblue/darkblue，小球这边一律并回 blue。
+    """
+    out = []
+    for name, x, y, r, area, hsv_mean in dets:
+        if name not in BALL_COLORS:
+            if name in ("lightblue", "darkblue"):
+                name = "blue"
+            else:
+                continue
+        out.append((name, x, y, r, area, hsv_mean))
+    return out
+
+
 def detect_any(frame, min_area, detector="v2", sat_min=55, val_min=50):
     """统一入口：v2 = 先找球再定色；v1 = 逐色掩膜（旧）
 
     v2 找不到时会用"逐色掩膜+闸门"兜底一次：
     背景本身饱和度很高（木桌/黄地面）时，v2 的 S/V 掩膜会把整幅连成一块，
     什么都找不到；这时逐色掩膜反而能挑出来。
+
+    ⚠️ 小球只有红/绿/蓝 —— 兜底路径也给定小球色板，深蓝/浅蓝一律并回 blue。
     """
     if detector == "v1":
         return detect(frame, min_area)
@@ -212,9 +234,11 @@ def detect_any(frame, min_area, detector="v2", sat_min=55, val_min=50):
         return dets
     try:
         from vision import detect_scene
-        sc = detect_scene(frame, min_area, with_bucket=False)
-        return [(it["color"], it["cx"], it["cy"], it["r"],
-                 it["area"], it["hsv"]) for it in sc["items"]]
+        sc = detect_scene(frame, min_area, want="ball",
+                          palette=list(BALL_COLORS))
+        return _to_ball_colors([(it["color"], it["cx"], it["cy"], it["r"],
+                                it["area"], it["hsv"])
+                               for it in sc["items"]])
     except Exception:
         return dets
 
@@ -300,6 +324,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
+def _smooth(stab, dets):
+    """把这一帧的检测喂给稳定器，返回稳定的结果（框不再闪）"""
+    items = [{"color": d[0], "kind": "ball", "cx": d[1], "cy": d[2],
+              "r": d[3], "w": d[3] * 2, "h": d[3] * 2, "area": d[4],
+              "conf": 1, "hsv": d[5]} for d in dets]
+    out = stab.update(items)
+    return [(it["color"], it["cx"], it["cy"], it["r"], it["area"], it["hsv"])
+            for it in out]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=None,
@@ -328,6 +362,8 @@ def main():
                     help="投票的跨帧散布上限(px)，超过整色作废")
     ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
                     help="画面翻转（相机倒装用 v；不填按 cameras.json）")
+    ap.add_argument("--no-smooth", action="store_true",
+                    help="关掉画面稳定（默认开会去抖，框不闪）")
     args = ap.parse_args()
 
     # ---- 单张图片模式 ----
@@ -415,6 +451,12 @@ def main():
     votes = {}
     stable = {}
     try:
+        from stabilizer import Stabilizer
+        stab = (None if args.no_smooth
+                else Stabilizer(min_hits=2, hold=5, alpha=0.45))
+    except Exception:
+        stab = None
+    try:
         while time.time() < deadline:
             ok, frame = cap.read()
             if not ok:
@@ -433,6 +475,9 @@ def main():
                         if agg is not None:
                             stable[d[0]] = agg
                 dets = sorted(stable.values(), key=lambda t: t[1])
+
+            if stab is not None:
+                dets = _smooth(stab, dets)
 
             vis = annotate(frame, dets)
 

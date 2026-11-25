@@ -228,6 +228,14 @@ python3 ball_color.py        # 自动用 color
 python3 qr_scan.py           # 自动用 qr
 ```
 
+### 小球只有红 / 绿 / 蓝
+
+`ball_color.py` 的色表就三个：`red` / `green` / `blue`。
+深蓝、浅蓝、黄、黑属于**圆台**，在 `detect_scene_v3.py` 里。
+
+> 现场光偏暖，**红球实测 H=24~26**（看着发橙）。所以红的区间放宽到 `0~35`，
+> 兜底路径给出的 lightblue/darkblue 也会被强制并回 blue —— 小球这边永远只有三种颜色。
+
 ### 实时识别（三个工具，都能看网页）
 
 ```bash
