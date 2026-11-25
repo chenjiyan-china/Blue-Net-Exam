@@ -37,9 +37,9 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 # 目标高度（mm）—— 和高度的唯一定义处保持一致
 try:
     from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
-        Z_ZONE, Z_CLEAR
+        Z_ZONE, Z_CLEAR, Z_DROP as Z_BUCKET
 except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM, Z_ZONE, Z_CLEAR = 34.9, 110.0, 10.0, 12.0
+    Z_BALL, Z_FRUSTUM, Z_ZONE, Z_CLEAR, Z_BUCKET = 34.9, 110.0, 10.0, 12.0, 65.0
 
 _V2A = None
 
@@ -305,12 +305,12 @@ class PiController:
     def _send_place_any(self, req, frame=None):
         """按当前阶段决定放哪儿：小球进排爆桶，圆台进安置区"""
         if self.place_mode == "bucket":
-            return self._send_place(req)
+            return self._send_place(req, frame)
         if self.place_mode == "zone":
             return self._send_place_zone(req, frame)
         # auto：小球 -> 桶；圆台 -> 安置区（安置区不在画面里就先不发）
         if self.phase == "ball":
-            return self._send_place(req)
+            return self._send_place(req, frame)
         return self._send_place_zone(req, frame)
 
     def _send_place_zone(self, req, frame=None):
@@ -358,25 +358,50 @@ class PiController:
             return 0
         return NAME_TO_ID.get(self.zone_color, 0)
 
-    def _send_place(self, req, bucket=None):
-        """把放球点发给板子
+    def _send_place(self, req, frame=None):
+        """把放球点（排爆桶）发给板子
 
-        ⚠️ 为什么**不用视觉**测桶：
+        优先级：
+          1. 标定过的 `place.json` —— 最准，推荐
+          2. 没标定时，如果画面里能看到桶，就用视觉测一个（保底）
+          3. 两个都没有，就不发，让板子用固定值或报错
+
+        ⚠️ 为什么不默认用视觉测桶：
            相机装在机械臂上、跟着臂转。放球时臂要转到"面向桶"的方向，
            而这个角度**每颗球都不一样**（中间球 180°，两边的球 160°/200°），
-           相机位姿每次不同 → 观察位标定的单应矩阵不适用。
-           好在小车放球时**不动**，桶在臂基座系里是常数 → 用 place.json。
-
-        bucket 参数保留（将来若能在固定位姿看桶再用），当前忽略。
+           相机位姿每次不同 → 观察位标定的单应矩阵在放球位姿不适用。
+           好在小车放球时**不动**，桶在臂基座系里是常数 → 标定一次最稳。
         """
         p = self.place
-        if p is None:
-            self.log("没有 place.json，不发 PLACE（先跑 place_point.py --set x y）")
-            return False
-        ok, _ = self.link.send_place(req, p["x"], p["y"], p["z"], 100)
-        self.log("放置点(固定点) (%.0f, %.0f) z=%.0f -> %s"
-                 % (p["x"], p["y"], p["z"], "ACK" if ok else "无响应"))
-        return ok
+        if p is not None:
+            ok, _ = self.link.send_place(req, p["x"], p["y"], p["z"], 100)
+            self.log("放置点(标定值) (%.0f, %.0f) z=%.0f -> %s"
+                     % (p["x"], p["y"], p["z"], "ACK" if ok else "无响应"))
+            return ok
+
+        if frame is not None:
+            try:
+                from bucket import detect_bucket
+                cands = detect_bucket(frame)
+            except Exception as e:
+                self.log("桶检测不可用: %s" % e)
+                cands = []
+            h = frame.shape[0] if hasattr(frame, "shape") else 0
+            # 兜底要保守：可信度够高、且不在画面最下沿（那里常有黑色边框/线）
+            good = [d for d in cands
+                    if d["conf"] >= 80 and (not h or d["cy"] < 0.90 * h)]
+            if good:
+                d = good[0]
+                x, y = pixel_to_mm(d["cx"], d["cy"], Z_BUCKET)
+                ok, _ = self.link.send_place(req, x, y, Z_BUCKET, int(d["conf"]))
+                self.log("放置点(视觉兜底) (%.0f, %.0f) z=%.0f conf=%d -> %s"
+                         % (x, y, Z_BUCKET, d["conf"],
+                            "ACK" if ok else "无响应"))
+                return ok
+
+        self.log("没有 place.json、画面里也没看到桶 -> 不发 PLACE"
+                 "（先跑 place_point.py --set x y）")
+        return False
 
     def run(self, duration=None):
         t0 = time.time()
