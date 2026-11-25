@@ -90,7 +90,7 @@ def vision_detect(frame, palette=None, want=None):
 class PiController:
     def __init__(self, link, camera=None, detect=None, target=("R", "F"),
                  verbose=True, lease=None, palette=None,
-                 place_mode="bucket", zone_color=None):
+                 place_mode="auto", zone_color=None):
         self.link = link
         self.camera = camera
         self.lease = lease
@@ -99,9 +99,11 @@ class PiController:
         self.target_color = target[0]
         self.target_kind = {"B": "ball", "F": "frustum"}.get(target[1])
         self.palette = self._to_words(palette)
-        # 放哪儿：bucket = 排爆桶（小球）；zone = 安置区（圆台）
+        # 放哪儿：bucket = 排爆桶（小球）；zone = 安置区（圆台）；auto = 看阶段
         self.place_mode = place_mode
         self.zone_color = zone_color or None    # 安置区颜色名（red/blue/black）
+        self.phase = "ball"                     # 当前阶段：ball / frustum
+        self.task_colors = {}                   # {"ball": A, "frustum": B}
         try:
             from qr.task import COLOR_WORD
             self.target_word = COLOR_WORD.get(target[0], "")
@@ -263,26 +265,35 @@ class PiController:
         scene = best
 
         items = scene.get("items") or []
-        bucket = scene.get("bucket")
-        self.log("工位 %s：识别到 %d 个可抓目标%s"
-                 % (idx, len(items),
-                    "，排爆桶在 (%d,%d)" % (bucket["cx"], bucket["cy"])
-                    if bucket else ""))
+        # 一局里两个任务连着做：看画面里有球还是有圆台，自动切阶段
+        balls = [it for it in items if it["kind"] == "ball"]
+        frus = [it for it in items if it["kind"] == "frustum"]
+        if balls:
+            self.phase = "ball"
+        elif frus:
+            self.phase = "frustum"
+        chosen = balls if balls else frus
+        target_word = self.task_colors.get(self.phase, self.target_word)
 
-        # RSP 只报"可抓的目标"：球 / 圆台
+        self.log("工位 %s：%s阶段，看到 %d 个目标"
+                 % (idx, "小球" if self.phase == "ball" else "圆台",
+                    len(chosen)))
+
         from qr.task import COLOR_WORD
         letter = {v: k for k, v in COLOR_WORD.items()}
         recs = []
-        for it in items[:3]:
-            z = Z_FRUSTUM if it["kind"] == "frustum" else Z_BALL
+        for it in chosen[:3]:
+            z = Z_BALL if it["kind"] == "ball" else Z_FRUSTUM
             x, y = pixel_to_mm(it["cx"], it["cy"], z)
             recs.append((letter.get(it["color"], "?"), x, y, z,
-                         100 if it["kind"] == self.target_kind else 60))
+                         100 if it["color"] == target_word else 60))
 
         if not recs:
-            # 没有可抓目标（通常是已经到了放置点）
-            self._send_place_any(req, best_frame)
-            self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
+            # 没有可抓目标：多半是到了安置区（画面里只剩三个黑环）
+            if self._send_place_zone(req, best_frame):
+                self.log("工位 %s：没有可抓目标，发了安置区坐标" % idx)
+            else:
+                self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
             self.link.send_result(req, "EMPTY", [])
             self.state = "WAIT_STOP"
             return
@@ -292,10 +303,15 @@ class PiController:
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
     def _send_place_any(self, req, frame=None):
-        """按任务决定放哪儿：小球进排爆桶，圆台进安置区"""
+        """按当前阶段决定放哪儿：小球进排爆桶，圆台进安置区"""
+        if self.place_mode == "bucket":
+            return self._send_place(req)
         if self.place_mode == "zone":
             return self._send_place_zone(req, frame)
-        return self._send_place(req)
+        # auto：小球 -> 桶；圆台 -> 安置区（安置区不在画面里就先不发）
+        if self.phase == "ball":
+            return self._send_place(req)
+        return self._send_place_zone(req, frame)
 
     def _send_place_zone(self, req, frame=None):
         """安置区：白板上三个黑环，环内小球颜色 = 区号（1 红 / 2 蓝 / 3 黑）
@@ -391,13 +407,13 @@ def demo():
     def fake_detect(frame):
         seq["n"] += 1
         color = "red" if seq["n"] % 2 == 1 else "green"
-        return {"items": [{"color": color, "kind": "frustum", "shape": "F",
+        return {"items": [{"color": color, "kind": "ball", "shape": "B",
                            "cx": 640, "cy": 360, "r": 40, "area": 5000,
                            "conf": 3}],
                 "bucket": {"cx": 900, "cy": 400, "r": 38, "area": 4500,
                            "conf": 80}}
 
-    ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "F"))
+    ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "B"))
     # 演示里给一个放球点（真机上是 place.json）
     ctrl.place = {"x": 210.0, "y": -215.0, "z": 65.0}
     ctrl.log("=== 场景开始 ===")
@@ -454,17 +470,18 @@ def scan_and_report(ctrl, args):
     a, b, c = colors          # 排爆物(小球) / 救援目标(圆台) / 安置区
     ctrl.palette = [a, b, c]
     ctrl.zone_color = c
+    ctrl.task_colors = {"ball": a, "frustum": b}
     letter_of = {v: k for k, v in COLOR_WORD.items()}
     fields = [letter_of.get(x, "?") for x in colors]
     ok, _ = ctrl.link.send_reliable("TASK", *fields)
     print("扫码结果：排爆物=%s  救援目标=%s  安置区=%s  -> TASK %s (%s)"
           % (a, b, c, ",".join(fields), "ACK" if ok else "无响应"))
 
-    # 目标色：拿小球任务就用 A，拿圆台任务就用 B
-    want = a if ctrl.target_kind == "ball" else b
-    ctrl.target_color = letter_of.get(want, ctrl.target_color)
-    ctrl.target_word = want
-    print("本局目标：%s（%s）" % (ctrl.target_color, ctrl.target_kind))
+    # 小球阶段用 A，圆台阶段用 B（on_stop 里会按画面自动切）
+    ctrl.target_word = a
+    ctrl.target_color = letter_of.get(a, ctrl.target_color)
+    print("小球阶段目标 %s，圆台阶段目标 %s，安置区 %s"
+          % (a, b, c))
     return colors
 
 
@@ -486,8 +503,9 @@ def main():
                          "用来纠正'黄被认成红'这类撞色")
     ap.add_argument("--scan-qr", action="store_true",
                     help="启动时先扫一次二维码（拿到 A/B/C 三个颜色再识别小球）")
-    ap.add_argument("--place-mode", default="bucket", choices=["bucket", "zone"],
-                    help="小球放进排爆桶(bucket) / 圆台放进安置区(zone)")
+    ap.add_argument("--place-mode", default="auto",
+                    choices=["auto", "bucket", "zone"],
+                    help="auto = 小球进排爆桶、圆台进安置区（推荐）")
     ap.add_argument("--zone-color", default=None,
                     help="安置区颜色字母（R/B/K），不填就用扫码得到的 C")
     ap.add_argument("--qr-ms", type=int, default=800, help="单帧解码预算(ms)")

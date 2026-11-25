@@ -203,14 +203,20 @@ python3 mission_test.py               # 完整流程（扫码 + 认球）
 python3 mission_test.py --qr-only     # 只扫码
 ```
 
-上真车时：
+上真车时（**一条命令跑完两个任务**）：
 
 ```bash
-# 小球任务
-python3 pi_main.py /dev/ttyUSB0 --lease --scan-qr --shape B --place-mode bucket
+python3 pi_main.py /dev/ttyUSB0 --lease --scan-qr
+```
 
-# 圆台任务
-python3 pi_main.py /dev/ttyUSB0 --lease --scan-qr --shape F --place-mode zone
+`--place-mode` 默认 `auto`：看画面里是**球**就放排爆桶，是**圆台**就放安置区，
+所以小球做完接着做圆台，不用中途换参数、也不用重启。
+
+需要强制某一种时再显式指定：
+
+```bash
+python3 pi_main.py ... --place-mode bucket    # 只放桶
+python3 pi_main.py ... --place-mode zone      # 只放安置区
 ```
 
 `--scan-qr` 就是流程的 ①：扫一次、发 TASK、把 `A/B/C` 自动设成色板、
