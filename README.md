@@ -24,7 +24,7 @@
 │   ├── ball_color.py             色球识别（v2=先找球再定色 / 多帧投票）
 │   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
 │   ├── calibrate.py              单应矩阵标定工具
-│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状）
+│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状，**带实时模式**）
 │   ├── vision.py                 视觉总入口（球/圆台/排爆桶一次出结果）
 │   ├── bucket.py                 排爆桶识别（黑色圆筒）
 │   ├── webcam.py                 颜色相机网页直播
@@ -171,7 +171,6 @@ python3 webcam_qr.py         # 二维码相机 :8081
 ```
 
 ### 任务流程：**先扫码，再认球**（不是同时）
-
 比赛流程是顺序的：开局扫一次二维码 → 拿到 A+B+C → 后面全靠颜色相机。
 
 ```bash
@@ -197,6 +196,16 @@ python3 mission_test.py --qr-only     # 只扫码
 python3 ball_color.py        # 自动用 color
 python3 qr_scan.py           # 自动用 qr
 ```
+
+### 实时看圆台（框出来）
+
+```bash
+python3 detect_scene_v3.py --live                 # 终端实时打印
+python3 detect_scene_v3.py --live --serve         # 同时开网页 :8093
+python3 detect_scene_v3.py --live --save fr.jpg   # 退出时存一张标注图
+```
+
+球画绿圈、圆台画青框、排爆桶画橙圈，约 18 fps。
 
 ### 想更稳：用 udev 固定名字
 

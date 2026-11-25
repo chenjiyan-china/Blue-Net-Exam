@@ -27,7 +27,7 @@ import cv2
 
 from ball_color import detect_balls_v2
 from bucket import detect_bucket
-from detect_scene_v3 import classify, features
+from detect_scene_v3 import classify, detect_frame, features
 
 # 二维码里的颜色字母 → ball_color 的颜色名
 try:
@@ -40,28 +40,75 @@ except Exception:                                   # 独立使用时也要能�
 SHAPE_CODE = {"ball": "B", "frustum": "F"}
 
 
-def detect_scene(frame, min_area=300, with_bucket=True, sat_min=55,
-                 val_min=50):
-    """一帧 → {"items": [...], "bucket": {...}|None}"""
-    if frame is None:
-        return {"items": [], "bucket": None}
-
+def _from_v2(frame, min_area, sat_min, val_min):
+    """第一路：先按饱和度找球，再在球内定色（抗反光，但怕"彩色背景"）"""
     dets, mask, cnts = detect_balls_v2(frame, min_area, sat_min=sat_min,
                                        val_min=val_min, with_shapes=True)
-
     items = []
     for det, c in zip(dets, cnts):
         color, x, y, r, area, hsv_mean = det
         f = features(mask, c)
         if f is not None:
             kind, score = classify(f)
+            w, h = int(f["w"]), int(f["h"])
         else:
-            kind, score = "ball", 1          # 极端情况下退回球
+            kind, score = "ball", 1
+            w = h = int(r) * 2
         items.append({"color": color, "kind": kind,
                       "shape": SHAPE_CODE.get(kind, "?"),
                       "cx": int(x), "cy": int(y), "r": int(r),
+                      "w": w, "h": h,
                       "area": int(area), "conf": int(score),
                       "hsv": hsv_mean})
+    return items
+
+
+def _from_v3(frame):
+    """第二路：逐色掩膜 + 闸门（背景本身颜色很重时更靠得住）"""
+    items = []
+    for d in detect_frame(frame):
+        w, h = int(d["w"]), int(d["h"])
+        items.append({"color": d["color"], "kind": d["kind"],
+                      "shape": SHAPE_CODE.get(d["kind"], "?"),
+                      "cx": int(d["cx"]), "cy": int(d["cy"]),
+                      "r": int(max(w, h) / 2),
+                      "w": w, "h": h, "area": int(d["area"]),
+                      "conf": int(d.get("score", 1)),
+                      "hsv": (0, 0, 0)})
+    return items
+
+
+def _merge(primary, extra):
+    """合并两路结果：primary 优先，extra 里"没被盖住"的补进来"""
+    out = list(primary)
+    for e in extra:
+        covered = False
+        for p in out:
+            d = ((e["cx"] - p["cx"]) ** 2 + (e["cy"] - p["cy"]) ** 2) ** 0.5
+            if d < max(p["r"], 20) * 0.8:
+                covered = True
+                break
+        if not covered:
+            out.append(e)
+    out.sort(key=lambda t: t["cx"])
+    return out
+
+
+def detect_scene(frame, min_area=300, with_bucket=True, sat_min=55,
+                 val_min=50):
+    """一帧 → {"items": [...], "bucket": {...}|None}
+
+    两路识别取长补短：
+      ① 先按"饱和+够亮"找球（对反光稳）—— 背景是白/灰时最准
+      ② 如果 ① 找得少（<2 个），再跑一遍"逐色掩膜+闸门"兜底
+         —— 背景是木桌/黄地面时，① 会把整幅连成一块，② 反而能挑出来
+    """
+    if frame is None:
+        return {"items": [], "bucket": None}
+
+    items = _from_v2(frame, min_area, sat_min, val_min)
+    if len(items) < 2:
+        items = _merge(items, _from_v3(frame))
 
     bucket = None
     if with_bucket:

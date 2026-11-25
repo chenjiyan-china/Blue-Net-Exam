@@ -169,15 +169,162 @@ def process(path, outdir, use_platform):
     return found
 
 
+# ================================================================ 实时
+DRAW = {
+    "ball":    (0, 255, 0),       # 球：绿圈
+    "frustum": (255, 255, 0),     # 圆台：青框
+}
+BUCKET_DRAW = (0, 200, 255)       # 排爆桶：橙圈
+
+
+def draw_scene(frame, scene, show_bucket=True):
+    """把 vision.detect_scene 的结果画到图上：球画圈、圆台画框"""
+    vis = frame.copy()
+    for it in scene.get("items", []):
+        col = DRAW.get(it["kind"], (200, 200, 200))
+        if it["kind"] == "ball":
+            cv2.circle(vis, (it["cx"], it["cy"]), it["r"], col, 2)
+        else:
+            w = it.get("w") or it["r"] * 2
+            h = it.get("h") or it["r"] * 2
+            x0 = int(it["cx"] - w / 2)
+            y0 = int(it["cy"] - h / 2)
+            cv2.rectangle(vis, (x0, y0), (x0 + w, y0 + h), col, 2)
+        label = "%s %s" % (it["color"], it["kind"])
+        cv2.putText(vis, label, (max(it["cx"] - 40, 2),
+                                 max(it["cy"] - it["r"] - 6, 16)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
+
+    b = scene.get("bucket")
+    if show_bucket and b:
+        cv2.circle(vis, (b["cx"], b["cy"]), b["r"], BUCKET_DRAW, 2)
+        cv2.putText(vis, "BUCKET %d" % b["conf"],
+                    (max(b["cx"] - 40, 2), max(b["cy"] - b["r"] - 6, 16)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, BUCKET_DRAW, 2)
+    return vis
+
+
+def run_live(args):
+    """实时识别：摄像头 → 框出圆台（顺便标球和桶）"""
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    from ball_color import Handler, STATE          # 复用同一个 MJPEG 服务
+    import camera_conf as cc
+    from camera_conf import PROFILES, apply_profile, warn_if_size
+    from vision import detect_scene
+
+    dev = args.src or cc.device_for("color")
+    if dev is None:
+        print(cc.role_hint("color"))
+        return 1
+
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        print("打不开相机:", dev)
+        print("先跑 python3 cam_kill.py --role color")
+        return 1
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    aw, ah = warn_if_size(cap, args.width, args.height, dev=dev, who="颜色")
+    print("相机 %s  %dx%d" % (dev, aw, ah))
+
+    apply_profile(dev, PROFILES["color"], verbose=False)
+    for _ in range(40):
+        cap.read()
+
+    if args.serve:
+        threading.Thread(
+            target=lambda: ThreadingHTTPServer(("0.0.0.0", args.port),
+                                               Handler).serve_forever(),
+            daemon=True).start()
+        print("实时画面: http://<树莓派IP>:%d" % args.port)
+    print("实时识别中（Ctrl+C 退出）\n")
+
+    t0 = time.time()
+    n = 0
+    last_report = t0
+    last_scene = {"items": [], "bucket": None}
+    last_vis = None
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.01)
+                continue
+            scene = detect_scene(frame)
+            vis = draw_scene(frame, scene)
+            last_vis = vis
+            n += 1
+            last_scene = scene
+
+            if args.serve:
+                ok2, buf = cv2.imencode(".jpg", vis,
+                                        [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok2:
+                    STATE["jpg"] = buf.tobytes()
+                    STATE["seq"] += 1
+
+            now = time.time()
+            if now - last_report >= 1.0:
+                items = scene["items"]
+                fr = [it for it in items if it["kind"] == "frustum"]
+                bl = [it for it in items if it["kind"] == "ball"]
+                print("颜色相机 %5.1f fps  圆台 %d  球 %d  桶 %s"
+                      % (n / max(now - t0, 1e-6), len(fr), len(bl),
+                         ("(%d,%d)" % (scene["bucket"]["cx"],
+                                       scene["bucket"]["cy"]))
+                         if scene["bucket"] else "-"), flush=True)
+                last_report = now
+
+            if args.duration and now - t0 >= args.duration:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.release()
+
+    print("\n=== 最后一帧 ===")
+    for it in last_scene["items"]:
+        print("  %-9s %-7s (%3d,%3d) w=%d h=%d conf=%d"
+              % (it["color"], it["kind"], it["cx"], it["cy"],
+                 it.get("w", 0), it.get("h", 0), it["conf"]))
+    if last_scene["bucket"]:
+        b = last_scene["bucket"]
+        print("  排爆桶 (%d,%d) r=%d conf=%d" % (b["cx"], b["cy"], b["r"], b["conf"]))
+    if args.save and last_vis is not None:
+        cv2.imwrite(args.save, last_vis)
+        print("标注图:", args.save)
+    return 0
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("target")
+    ap = argparse.ArgumentParser(description="球/圆台识别（文件模式 或 实时模式）")
+    ap.add_argument("target", nargs="?", default=None, help="图片目录（文件模式）")
     ap.add_argument("--out", default="out_v3")
     ap.add_argument("--platform", action="store_true")
     ap.add_argument("--truth", default=None)
+    # 实时模式
+    ap.add_argument("--live", action="store_true", help="实时识别（摄像头）")
+    ap.add_argument("--serve", action="store_true", help="实时模式下开网页画面")
+    ap.add_argument("--src", default=None, help="相机设备（默认 color 角色）")
+    ap.add_argument("--width", type=int, default=640)
+    ap.add_argument("--height", type=int, default=480)
+    ap.add_argument("--port", type=int, default=8093)
+    ap.add_argument("--duration", type=float, default=0, help="实时模式跑多久（0=一直）")
+    ap.add_argument("--save", default=None, help="实时模式退出时存一张标注图")
     args = ap.parse_args()
-    os.makedirs(args.out, exist_ok=True)
 
+    if args.live:
+        return run_live(args)
+
+    if not args.target:
+        ap.error("文件模式需要图片目录；实时模式请加 --live")
+
+    os.makedirs(args.out, exist_ok=True)
     files = sorted(glob.glob(os.path.join(args.target, "*.jpg")))
     tot = cor = 0
     for f in files:
@@ -190,7 +337,8 @@ def main():
                 cor += (d["kind"] == args.truth)
     if args.truth and tot:
         print("\naccuracy: %d/%d = %.1f%%" % (cor, tot, 100.0 * cor / tot))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
