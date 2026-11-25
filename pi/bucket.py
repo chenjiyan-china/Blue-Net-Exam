@@ -143,13 +143,124 @@ def annotate(frame, cands, top_only=True):
     return vis
 
 
+def run_live(args):
+    """实时模式：摄像头 → 圈出排爆桶"""
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    from ball_color import Handler, STATE
+    import camera_conf as cc
+    from camera_conf import PROFILES, apply_profile, flip_frame, warn_if_size
+
+    dev = args.src or cc.device_for("color")
+    if dev is None:
+        print(cc.role_hint("color"))
+        return 1
+
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        print("打不开相机:", dev)
+        print("先跑 python3 cam_kill.py --role color")
+        return 1
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    aw, ah = warn_if_size(cap, args.width, args.height, dev=dev, who="颜色")
+    print("相机 %s  %dx%d" % (dev, aw, ah))
+
+    apply_profile(dev, PROFILES["color"], verbose=False)
+    for _ in range(40):
+        cap.read()
+
+    if args.serve:
+        threading.Thread(
+            target=lambda: ThreadingHTTPServer(("0.0.0.0", args.port),
+                                               Handler).serve_forever(),
+            daemon=True).start()
+        print("实时画面: http://<树莓派IP>:%d" % args.port)
+    print("实时识别排爆桶（Ctrl+C 退出）\n")
+
+    t0 = time.time()
+    n = 0
+    last_report = t0
+    last_vis = None
+    last_cands = []
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.01)
+                continue
+            frame = flip_frame(frame, args.flip)
+            cands = detect_bucket(frame, args.v_max, args.s_max)
+            vis = annotate(frame, cands)
+            last_vis, last_cands = vis, cands
+            n += 1
+
+            if args.serve:
+                ok2, buf = cv2.imencode(".jpg", vis,
+                                        [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok2:
+                    STATE["jpg"] = buf.tobytes()
+                    STATE["seq"] += 1
+
+            now = time.time()
+            if now - last_report >= 1.0:
+                if cands:
+                    cx, cy, r, area, conf = cands[0]
+                    print("%5.1f fps  桶 (%3d,%3d) r=%2d conf=%d"
+                          % (n / max(now - t0, 1e-6), cx, cy, r, conf),
+                          flush=True)
+                else:
+                    print("%5.1f fps  没找到桶" % (n / max(now - t0, 1e-6)),
+                          flush=True)
+                last_report = now
+
+            if args.duration and now - t0 >= args.duration:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.release()
+
+    print("\n=== 最后一帧 ===")
+    if last_cands:
+        cx, cy, r, area, conf = last_cands[0]
+        print("  排爆桶 (%d,%d) r=%d 面积=%d 可信度=%d"
+              % (cx, cy, r, area, conf))
+    else:
+        print("  没找到")
+    if args.save and last_vis is not None:
+        cv2.imwrite(args.save, last_vis)
+        print("标注图:", args.save)
+    return 0
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("image")
+    ap = argparse.ArgumentParser(description="排爆桶识别（文件模式 或 实时模式）")
+    ap.add_argument("image", nargs="?", default=None, help="单张图片（文件模式）")
     ap.add_argument("--save", default=None)
     ap.add_argument("--v-max", type=int, default=None)
     ap.add_argument("--s-max", type=int, default=None)
+    # 实时模式
+    ap.add_argument("--live", action="store_true", help="实时识别（摄像头）")
+    ap.add_argument("--serve", action="store_true", help="实时模式下开网页画面")
+    ap.add_argument("--src", default=None, help="相机设备（默认 color 角色）")
+    ap.add_argument("--width", type=int, default=640)
+    ap.add_argument("--height", type=int, default=480)
+    ap.add_argument("--port", type=int, default=8094)
+    ap.add_argument("--duration", type=float, default=0)
+    ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
+                    help="画面翻转（相机倒装用 v；不填按 cameras.json）")
     args = ap.parse_args()
+
+    if args.live:
+        return run_live(args)
+
+    if not args.image:
+        ap.error("文件模式需要图片；实时模式请加 --live")
 
     img = cv2.imread(args.image)
     if img is None:

@@ -202,10 +202,24 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55,
 
 
 def detect_any(frame, min_area, detector="v2", sat_min=55, val_min=50):
-    """统一入口：v2 = 先找球再定色；v1 = 逐色掩膜（旧）"""
+    """统一入口：v2 = 先找球再定色；v1 = 逐色掩膜（旧）
+
+    v2 找不到时会用"逐色掩膜+闸门"兜底一次：
+    背景本身饱和度很高（木桌/黄地面）时，v2 的 S/V 掩膜会把整幅连成一块，
+    什么都找不到；这时逐色掩膜反而能挑出来。
+    """
     if detector == "v1":
         return detect(frame, min_area)
-    return detect_balls_v2(frame, min_area, sat_min=sat_min, val_min=val_min)
+    dets = detect_balls_v2(frame, min_area, sat_min=sat_min, val_min=val_min)
+    if dets:
+        return dets
+    try:
+        from vision import detect_scene
+        sc = detect_scene(frame, min_area, with_bucket=False)
+        return [(it["color"], it["cx"], it["cy"], it["r"],
+                 it["area"], it["hsv"]) for it in sc["items"]]
+    except Exception:
+        return dets
 
 
 def _aggregate(lst, spread):
@@ -315,6 +329,8 @@ def main():
                     help="多帧投票：每种颜色攒够 N 票才输出（0=关）")
     ap.add_argument("--spread", type=int, default=40,
                     help="投票的跨帧散布上限(px)，超过整色作废")
+    ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
+                    help="画面翻转（相机倒装用 v；不填按 cameras.json）")
     args = ap.parse_args()
 
     # ---- 单张图片模式 ----
@@ -371,6 +387,12 @@ def main():
         cap.read()
         time.sleep(0.01)
 
+    try:
+        from camera_conf import flip_frame
+    except Exception:
+        def flip_frame(f, mode=None):
+            return f
+
     if args.serve:
         threading.Thread(
             target=lambda: ThreadingHTTPServer(("0.0.0.0", args.port),
@@ -381,6 +403,7 @@ def main():
     if args.probe:
         ok, frame = cap.read()
         if ok:
+            frame = flip_frame(frame, args.flip)
             hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
             h, w = frame.shape[:2]
             print("画面尺寸 %dx%d" % (w, h))
@@ -400,6 +423,7 @@ def main():
             if not ok:
                 time.sleep(0.02)
                 continue
+            frame = flip_frame(frame, args.flip)
 
             raw = detect_any(frame, args.min_area, args.detector, args.sat_min, args.val_min)
             dets = raw

@@ -32,6 +32,15 @@ DEFAULT_SETTLE = 40
 DEFAULT_IDLE = 15.0
 
 
+def _flip(frame):
+    """相机倒装：取到的帧统一翻一下（配置在 camera_conf / cameras.json）"""
+    try:
+        from camera_conf import flip_frame
+        return flip_frame(frame)
+    except Exception:
+        return frame
+
+
 def _profile_dict(name):
     """按名字找档位：先颜色/预览（camera_conf），再扫码（qr.scan）"""
     if isinstance(name, dict):
@@ -146,6 +155,7 @@ class CameraLease:
             ok, frame = cap.read()
             now = time.time()
             if ok:
+                frame = _flip(frame)
                 with self._lock:
                     self._latest = frame
                     self._latest_t = now

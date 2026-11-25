@@ -65,16 +65,26 @@ def _from_v2(frame, min_area, sat_min, val_min):
 
 def _from_v3(frame):
     """第二路：逐色掩膜 + 闸门（背景本身颜色很重时更靠得住）"""
+    import cv2
+    hsv_img = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     items = []
     for d in detect_frame(frame):
         w, h = int(d["w"]), int(d["h"])
+        cx, cy = int(d["cx"]), int(d["cy"])
+        x0, y0 = max(cx - w // 2, 0), max(cy - h // 2, 0)
+        roi = hsv_img[y0:y0 + h, x0:x0 + w]
+        if roi.size:
+            m = roi.reshape(-1, 3).mean(axis=0)
+            hsv_mean = (int(m[0]), int(m[1]), int(m[2]))
+        else:
+            hsv_mean = (0, 0, 0)
         items.append({"color": d["color"], "kind": d["kind"],
                       "shape": SHAPE_CODE.get(d["kind"], "?"),
-                      "cx": int(d["cx"]), "cy": int(d["cy"]),
+                      "cx": cx, "cy": cy,
                       "r": int(max(w, h) / 2),
                       "w": w, "h": h, "area": int(d["area"]),
                       "conf": int(d.get("score", 1)),
-                      "hsv": (0, 0, 0)})
+                      "hsv": hsv_mean})
     return items
 
 
@@ -94,9 +104,13 @@ def _merge(primary, extra):
     return out
 
 
-def detect_scene(frame, min_area=300, with_bucket=True, sat_min=55,
+def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
                  val_min=50):
     """一帧 → {"items": [...], "bucket": {...}|None}
+
+    with_bucket 默认关：排爆桶在**另一个任务点**，抓球的时候画面里根本没有，
+    每帧跑一遍只会白花时间、还可能把暗角误判成桶。
+    需要时（专门的桶任务）显式传 with_bucket=True。
 
     两路识别取长补短：
       ① 先按"饱和+够亮"找球（对反光稳）—— 背景是白/灰时最准

@@ -197,15 +197,26 @@ python3 ball_color.py        # 自动用 color
 python3 qr_scan.py           # 自动用 qr
 ```
 
-### 实时看圆台（框出来）
+### 实时识别（三个工具，都能看网页）
 
 ```bash
-python3 detect_scene_v3.py --live                 # 终端实时打印
-python3 detect_scene_v3.py --live --serve         # 同时开网页 :8093
-python3 detect_scene_v3.py --live --save fr.jpg   # 退出时存一张标注图
+# 圆台（球画绿圈 / 圆台画青框），默认 8093
+python3 detect_scene_v3.py --live --serve
+
+# 小球，默认 8093（复用 ball_color 的预览服务）
+python3 ball_color.py --serve
+
+# 排爆桶，默认 8094
+python3 bucket.py --live --serve
+
+# 只跑几秒存一张图
+python3 detect_scene_v3.py --live --duration 5 --save fr.jpg
+python3 bucket.py         --live --duration 5 --save bucket.jpg
 ```
 
-球画绿圈、圆台画青框、排爆桶画橙圈，约 18 fps。
+> ⚠️ **画面上下翻转**：相机倒装，`camera_conf.FLIP = "v"` 已默认打开，
+> 所有工具和运行时都会自动翻转。换成正装就把 `FLIP` 改成 `"none"`，
+> 或临时加 `--flip none`。也可以在 `cameras.json` 里写 `{"flip": "v"}`。
 
 ### 想更稳：用 udev 固定名字
 

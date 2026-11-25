@@ -212,7 +212,7 @@ def run_live(args):
 
     from ball_color import Handler, STATE          # 复用同一个 MJPEG 服务
     import camera_conf as cc
-    from camera_conf import PROFILES, apply_profile, warn_if_size
+    from camera_conf import PROFILES, apply_profile, flip_frame, warn_if_size
     from vision import detect_scene
 
     dev = args.src or cc.device_for("color")
@@ -255,6 +255,7 @@ def run_live(args):
             if not ok:
                 time.sleep(0.01)
                 continue
+            frame = flip_frame(frame, args.flip)
             scene = detect_scene(frame)
             vis = draw_scene(frame, scene)
             last_vis = vis
@@ -316,6 +317,8 @@ def main():
     ap.add_argument("--port", type=int, default=8093)
     ap.add_argument("--duration", type=float, default=0, help="实时模式跑多久（0=一直）")
     ap.add_argument("--save", default=None, help="实时模式退出时存一张标注图")
+    ap.add_argument("--flip", choices=["none", "h", "v", "hv"], default=None,
+                    help="画面翻转（相机倒装用 v；不填按 cameras.json）")
     args = ap.parse_args()
 
     if args.live:

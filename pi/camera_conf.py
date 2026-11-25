@@ -62,6 +62,38 @@ PROFILES = {
 # 开相机后丢弃的帧数：等自动曝光/白平衡收敛（实测约 40 帧）
 SETTLE_FRAMES = 40
 
+# 画面朝向：相机倒装时需要上下翻转
+#   "none" 正装 / "v" 倒装（上下翻）/ "h" 左右镜像 / "hv" 都翻
+# 也可以在 cameras.json 里写 {"flip": "v"} 覆盖
+FLIP = "v"
+
+
+def flip_frame(frame, flip=None):
+    """统一入口：所有取到的帧都从这里过一遍
+
+    flip 可以是 "none"/"h"/"v"/"hv"，也可以是翻转码（0/1/-1）；
+    不传就用 cameras.json 里的配置（默认相机倒装，上下翻）。
+    """
+    import cv2
+    if flip is None:
+        code = flip_code()
+    elif isinstance(flip, int):
+        code = flip
+    else:
+        code = {"h": 1, "v": 0, "hv": -1}.get(str(flip).lower())
+    if code is None:
+        return frame
+    return cv2.flip(frame, code)
+
+
+def flip_code():
+    """当前生效的翻转码：None=不翻，0=上下，1=左右，-1=都翻"""
+    conf = load_conf()
+    mode = conf.get("flip", FLIP)
+    if mode in (None, "", "none", False):
+        return None
+    return {"h": 1, "v": 0, "hv": -1}.get(str(mode).lower(), 0)
+
 
 # ---------------------------------------------------------------- 设备发现
 def _read(path):
