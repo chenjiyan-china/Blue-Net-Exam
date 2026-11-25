@@ -28,7 +28,7 @@ COLORS = {
     "yellow": {"draw": (0, 255, 255), "ranges": [((5, 175, 60), (35, 255, 255))]},
     "green":  {"draw": (0, 255, 0), "ranges": [((35, 80, 50), (88, 255, 255))]},
     "blue":   {"draw": (255, 0, 0), "ranges": [((88, 100, 50), (132, 255, 255))]},
-    "black":  {"draw": (160, 160, 160), "ranges": [((0, 0, 0), (180, 70, 60))]},
+    "black":  {"draw": (160, 160, 160), "ranges": [((0, 0, 0), (180, 255, 60))]},
 }
 
 # 蓝色按亮度再分浅/深（两者饱和度都拉满，只能靠 V 分）
@@ -142,10 +142,99 @@ def classify(d):
 
 def blue_split(hsv, d):
     """蓝色再分浅蓝/深蓝：取目标区域里 V 的均值"""
+    if d.get("v"):
+        return (BLUE_LIGHT if d["v"] >= BLUE_SPLIT_V else BLUE_DARK), d["v"]
     m = np.zeros(hsv.shape[:2], np.uint8)
     cv2.drawContours(m, [d["contour"]], -1, 255, -1)
     v = cv2.mean(hsv[:, :, 2], mask=m)[0]
     return (BLUE_LIGHT if v >= BLUE_SPLIT_V else BLUE_DARK), int(v)
+
+
+def assign_blues(items, palette):
+    """浅蓝 / 深蓝 怎么分
+
+    亮度受自动曝光影响很大（同一个深蓝圆台，实测 V 从 90 到 158 都出现过），
+    所以有**色板**时优先按色板来：
+        本局只有深蓝  -> 所有蓝都算深蓝
+        本局只有浅蓝  -> 所有蓝都算浅蓝
+        两种都有      -> 按亮度相对高低分（中间值做界）
+        没给色板      -> 用固定阈值 BLUE_SPLIT_V
+    """
+    blues = [it for it in items if it["color"] in ("blue", BLUE_DARK, BLUE_LIGHT)]
+    if not blues:
+        return items
+    has_d = bool(palette) and BLUE_DARK in palette
+    has_l = bool(palette) and BLUE_LIGHT in palette
+
+    if has_d and not has_l:
+        for it in blues:
+            it["color"] = BLUE_DARK
+        return items
+    if has_l and not has_d:
+        for it in blues:
+            it["color"] = BLUE_LIGHT
+        return items
+
+    if has_d and has_l and len(blues) >= 1:
+        vs = sorted(it.get("v", 0) for it in blues)
+        cut = vs[len(vs) // 2] if len(vs) > 1 else BLUE_SPLIT_V
+        for it in blues:
+            it["color"] = BLUE_LIGHT if it.get("v", 0) >= cut else BLUE_DARK
+        return items
+
+    for it in blues:
+        it["color"] = BLUE_LIGHT if it.get("v", 0) >= BLUE_SPLIT_V else BLUE_DARK
+    return items
+
+
+# 颜色的参考色相（色板吸附用）
+HUE_REF = {"red": 0, "yellow": 25, "green": 60, "blue": 110,
+           "lightblue": 105, "darkblue": 118}
+
+
+def snap_colors(items, palette):
+    """把色板里没有的颜色，就近吸附到有的颜色上
+
+    典型场景：现场光偏暖，黄色圆台的 H 落到 6（红的范围），
+    色板里只有黄没有红 -> 判成黄，框就不会标红。
+    """
+    if not palette:
+        return items
+    pal = [p for p in palette if p in HUE_REF]
+    if not pal:
+        return items
+    for it in items:
+        c = it["color"]
+        if c in palette or c not in HUE_REF:
+            continue
+        h = it.get("hue", 0)
+        best, bd = None, 999
+        for p in pal:
+            ref = HUE_REF[p]
+            dist = min(abs(h - ref), 180 - abs(h - ref))
+            if dist < bd:
+                best, bd = p, dist
+        if best and bd <= 28:
+            it["snapped_from"] = c
+            it["color"] = best
+    return items
+
+
+def _dedupe(items):
+    """跨颜色去重：一个目标可能同时进两个掩膜（比如蓝圆台的暗面进了黑掩膜）"""
+    items = sorted(items, key=lambda t: -t["area"])
+    keep = []
+    for d in items:
+        dup = False
+        for k in keep:
+            dist = ((d["cx"] - k["cx"]) ** 2 + (d["cy"] - k["cy"]) ** 2) ** 0.5
+            if dist < 0.45 * max(d["w"], d["h"], k["w"], k["h"]):
+                dup = True
+                break
+        if not dup:
+            keep.append(d)
+    keep.sort(key=lambda t: t["cx"])
+    return keep
 
 
 def detect_frame(img, use_platform=False, want="frustum", ignore_bottom=None,
@@ -215,12 +304,32 @@ def detect_frame(img, use_platform=False, want="frustum", ignore_bottom=None,
                 keep.append(d)
 
         for d in keep:
-            color = name
-            if name == "blue":
-                color, _v = blue_split(hsv, d)
-            d.update(color=color)
+            # 记一下区域内的亮度均值：浅蓝/深蓝要靠它分
+            blob = np.zeros(m.shape, np.uint8)
+            cv2.drawContours(blob, [d["contour"]], -1, 255, -1)
+            d["v"] = int(cv2.mean(hsv[:, :, 2], mask=blob)[0])
+            d["s"] = int(cv2.mean(hsv[:, :, 1], mask=blob)[0])
+            d["hue"] = int(cv2.mean(hsv[:, :, 0], mask=blob)[0])
+            d["color"] = name
             found.append(d)
 
+    # 跨颜色去重（蓝圆台的暗面可能也进了黑掩膜）
+    found = _dedupe(found)
+    # 浅蓝/深蓝按色板（或亮度）定
+    found = assign_blues(found, palette)
+    # 按色板把"不该出现的颜色"吸附到该出现的上（黄/红撞色）
+    found = snap_colors(found, palette)
+    # 同一颜色里远小于最大块的当碎片丢掉（线缆/木块）
+    by_color = {}
+    for d in found:
+        by_color.setdefault(d["color"], []).append(d)
+    kept = []
+    for _name, group in by_color.items():
+        big = max(g["area"] for g in group)
+        for d in group:
+            if len(group) == 1 or d["area"] >= 0.25 * big:
+                kept.append(d)
+    found = kept
     found.sort(key=lambda t: t["cx"])
     return found
 
