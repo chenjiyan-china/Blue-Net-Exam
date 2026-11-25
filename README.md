@@ -90,8 +90,39 @@ python sim/test_vision.py
 
 ---
 
-## 两台相机：颜色相机 / 扫码相机
+### 支持的分辨率（硬件上限 1280×720）
 
+| 分辨率 | 支持 | 建议用途 |
+|---|---|---|
+| **1280×720** | ✅ 30fps | **扫码**（码要像素，越高越好） |
+| 848×480 / 800×600 | ✅ 30fps | 介于两者之间 |
+| **640×480** | ✅ 30fps | **颜色识别 / 预览**（够用且快） |
+| 640×360 / 352×288 / 320×240 / 160×120 | ✅ 30fps | 调试用小图 |
+
+**改分辨率**（三种方式）：
+
+```bash
+# ① 命令行（推荐，临时改）
+python3 webcam.py --width 1280 --height 720
+python3 qr_scan.py --width 640 --height 480
+
+# ② 改脚本默认值
+#    webcam.py            --width/--height 默认 640x480
+#    webcam_qr.py         --width/--height 默认 1280x720
+#    ball_color.py        --width/--height 默认 640x480
+#    qr_scan.py           --width/--height 默认 1280x720
+#    dual_test.py / mission_test.py 里的 COLOR_SIZE / QR_SIZE 常量
+
+# ③ 查某台相机到底支持哪些
+python3 -c "import camera_conf as cc; print(cc.support_sizes(cc.device_for('qr')))"
+```
+
+> ⚠️ 设成不支持的分辨率时，驱动会**静默换成最接近的**。
+> 现在各脚本会打印实际值：`⚠ 扫码 不支持 1920x1080，实际输出 1280x720`。
+
+---
+
+## 两台相机：颜色相机 / 扫码相机
 车上装了**两台同型号 USB 相机**，各管一件事：
 
 | 角色 | 用途 | 档位 |

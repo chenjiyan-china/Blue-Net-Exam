@@ -280,6 +280,10 @@ def main():
     cap.set(cv2.CAP_PROP_FPS, args.fps)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
+    from camera_conf import warn_if_size
+    aw, ah = warn_if_size(cap, args.width, args.height, dev=dev, who=args.role)
+    print("实际分辨率: %dx%d" % (aw, ah))
+
     if not args.no_preset:
         apply_camera_preset(dev, preset, verbose=False)
         # 等自动曝光/白平衡收敛：实测约 40 帧（否则头一秒颜色是错的）

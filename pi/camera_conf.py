@@ -112,6 +112,36 @@ def save_conf(conf):
     return CONF_PATH
 
 
+def support_sizes(dev):
+    """相机支持哪些分辨率 → [(W,H), ...]（解析 v4l2-ctl 的输出）"""
+    import re
+    out = []
+    try:
+        r = subprocess.run(["v4l2-ctl", "-d", str(dev), "--list-formats-ext"],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return out
+    for m in re.finditer(r"Size:\s*Discrete\s*(\d+)x(\d+)", r.stdout):
+        wh = (int(m.group(1)), int(m.group(2)))
+        if wh not in out:
+            out.append(wh)
+    return out
+
+
+def warn_if_size(cap, want_w, want_h, dev=None, who=""):
+    """设完分辨率后核对实际值 —— 驱动不支持时会静默改成别的"""
+    aw = int(cap.get(3))
+    ah = int(cap.get(4))
+    if (aw, ah) != (want_w, want_h):
+        print("⚠ %s 不支持 %dx%d，实际输出 %dx%d"
+              % (who or "相机", want_w, want_h, aw, ah))
+        if dev:
+            sizes = support_sizes(dev)
+            if sizes:
+                print("  支持：%s" % " ".join("%dx%d" % s for s in sizes))
+    return aw, ah
+
+
 def device_for(role):
     """按角色返回设备
 
