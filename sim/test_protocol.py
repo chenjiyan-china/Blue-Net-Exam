@@ -251,6 +251,88 @@ def test_clear():
         mcu.stop()
 
 
+def test_judge():
+    print("\n[12] V1 短回包 RSP,seq,req,YES/NO")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_judge(7, True)
+        time.sleep(0.05)
+        check("YES 送达并收到 ACK", ok)
+        check("板子解析成 YES",
+              mcu.results and mcu.results[-1].get("answer") == "YES",
+              str(mcu.results[-1] if mcu.results else None))
+        ok, _ = pi.send_judge(8, False)
+        time.sleep(0.05)
+        check("NO 送达", ok)
+        check("板子解析成 NO",
+              mcu.results and mcu.results[-1].get("answer") == "NO",
+              str(mcu.results[-1] if mcu.results else None))
+        # 帧里只有 4 个字段（板子 CarMaxFields=4）
+        frame = build_frame("RSP", 51, (7, "YES"))
+        check("帧就是 4 个字段", frame.count(b",") == 3, frame.decode().strip())
+    finally:
+        mcu.stop()
+
+
+def test_qr_binary():
+    print("\n[13] V1 扫码：二进制帧构造与接收")
+    from serial_link import (T_QR, T_STATE, S_AT_TASK, S_SCAN,
+                             build_qr_frame, build_qr_payload, crc8)
+    # 和电控文档里的示例逐字节比对
+    got = build_qr_frame(T_QR, 3, build_qr_payload(1, 5, 2, 100))
+    want = bytes.fromhex("AA550603040105026 4FF".replace(" ", ""))
+    check("T_QR 帧与文档一致", got == want,
+          "%s vs %s" % (got.hex(" ").upper(), want.hex(" ").upper()))
+
+    # 板子发的两条 T_STATE 能被解析
+    a, b = make_fake_pair()
+    link = SerialLink(a)
+    got_states = []
+    link.on_state = lambda st, arg: got_states.append((st, arg))
+    b.write(build_qr_frame(T_STATE, 1, bytes([S_AT_TASK, 1, 0]))
+            + build_qr_frame(T_STATE, 2, bytes([S_SCAN, 0, 0])))
+    link.poll()
+    check("两条状态都收到", len(got_states) == 2, str(got_states))
+    check("S_AT_TASK 参数=1", got_states and got_states[0] == (S_AT_TASK, 1),
+          str(got_states[:1]))
+    check("S_SCAN 参数=0", got_states and got_states[1] == (S_SCAN, 0),
+          str(got_states[1:2]))
+
+    # 坏 CRC 的帧要被丢掉
+    bad = bytearray(build_qr_frame(T_STATE, 3, bytes([S_SCAN, 0, 0])))
+    bad[-1] ^= 0xFF
+    link2 = SerialLink(make_fake_pair()[0])
+    seen = []
+    link2.on_state = lambda st, arg: seen.append(st)
+    link2.tr.write(bytes(bad))
+    link2.poll()
+    check("坏 CRC 被丢弃", not seen, str(seen))
+    check("CRC8 多项式正确", crc8(bytes([0x06, 0x03, 0x04, 0x01, 0x05, 0x02, 0x64]))
+          == 0xFF)
+
+
+def test_mixed_stream():
+    print("\n[14] 二进制 + ASCII 混在同一条线上")
+    from serial_link import T_STATE, S_SCAN, build_qr_frame
+    a, b = make_fake_pair()
+    link = SerialLink(a)
+    states = []
+    link.on_state = lambda st, arg: states.append(st)
+    # 中间还夹了垃圾字节
+    stream = (b"\x00\x13junk"
+              + build_qr_frame(T_STATE, 9, bytes([S_SCAN, 0, 0]))
+              + b"\x07"
+              + build_frame("DONE", 13, ("OK",)))
+    b.write(stream)
+    msgs = link.poll()
+    check("二进制帧没打乱 ASCII 解析",
+          len(msgs) == 1 and msgs[0].type == "DONE", str(msgs))
+    check("二进制状态也收到了", states == [S_SCAN], str(states))
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -266,6 +348,9 @@ def main():
     test_hb_thread()
     test_place()
     test_clear()
+    test_judge()
+    test_qr_binary()
+    test_mixed_stream()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

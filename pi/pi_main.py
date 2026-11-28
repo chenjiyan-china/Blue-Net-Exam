@@ -107,20 +107,14 @@ class PiController:
             self.target_word = to_word(target[0], "") or ""
         except Exception:
             self.target_word = ""
-        self.frames = 3          # 每次 STOP 拍几帧取最好的一帧
+        self.frames = 3          # 每次 STOP 拍几帧，多数投票
+        self.qr_ms = 800         # 单帧解码预算
+        self.qr_tries = 8        # 最多试几帧
         self.verbose = verbose
         self.state = "IDLE"
         self.task_done = 0
         self.task_fail = 0
         self.ready = False
-
-        # 放球点（臂基座系常数）—— 相机跟着臂转，靠视觉测桶不可靠
-        self.place = None
-        try:
-            from place_point import load as _load_place
-            self.place = _load_place()
-        except Exception:
-            pass
 
     def log(self, *a):
         if self.verbose:
@@ -167,15 +161,14 @@ class PiController:
 
         if m.type == "ARRIVED":
             self.state = "MOVING"
-            ok, _ = self.link.send_reliable("TGT", self.target_color,
-                                            "F" if self.target_kind == "frustum" else "B")
-            self.log("上报目标 %s/%s -> %s" %
-                     (self.target_color, self.target_kind,
-                      "ACK" if ok else "无响应"))
             self.state = "WAIT_STOP"
 
         elif m.type == "STOP":
-            self.on_stop(m.field(0))
+            # V1：STOP,seq,请求号,任务点,球位
+            req = self._as_int(m.field(0), 0)
+            station = self._as_int(m.field(1), 0)
+            obj = self._as_int(m.field(2), 0)
+            self.on_stop(req, station, obj)
 
         elif m.type == "DONE":
             result = m.field(0, "")
@@ -218,7 +211,7 @@ class PiController:
             out.append(to_word(s, s) if len(s) <= 2 else s)
         return out
 
-    def _detect_scene(self, frame):
+    def _detect_scene(self, frame, want=None):
         """带目标类型 + 色板调用识别
 
         want='ball'    -> 先按"先找球再定色"（红绿蓝）
@@ -227,136 +220,107 @@ class PiController:
         """
         if self._real_detect:
             return self.detect(frame, palette=self.palette,
-                               want=self.target_kind)
+                               want=want or self.target_kind)
         return self.detect(frame)
 
-    def on_stop(self, idx):
-        """圆盘停稳：拍几帧 → 识别 → 回 RSP（所有识别结果的坐标）
+    def on_stop(self, request_id, station, obj_index=0):
+        """板子停车问一句：「眼前这个是不是目标？」→ 只回 YES / NO
 
-        拍 3 帧取"最好的一帧"：黑色目标亮度卡在阈值附近时，单帧可能整颗丢，
-        多拍两帧能明显减少"这一停什么都没看到"的概率。
+        按用户确认的流程：
+          · 任务点 3（M3 小球）：车停到每个球位前面，一次只看得到一颗球
+          · 任务点 4（M4 圆台）：停一次看**转盘上最近的那个**，不匹配就待机等下一个
+        所以这里只判"眼前这个是不是目标色"，不报坐标、不报多个目标。
         """
         self.state = "DETECT"
-        req = int(idx) if str(idx).isdigit() else 0
+        kind = "frustum" if station == 4 else "ball"
+        want = self.task_colors.get(kind) or self.target_word
 
-        best = None
-        best_score = -1
-        best_frame = None
+        votes = []
         for _ in range(max(self.frames, 1)):
             frame = self._grab()
             if frame is None:
                 continue
             try:
-                sc = self._detect_scene(frame)
+                sc = self._detect_scene(frame, want=kind)
             except Exception as e:
                 self.log("识别异常: %s" % e)
                 continue
-            items = sc.get("items") or []
-            # 打分：命中目标色 > 物体数量
-            hit = sum(1 for it in items if it["color"] == self.target_word)
-            score = hit * 10 + len(items)
-            if score > best_score:
-                best, best_score, best_frame = sc, score, frame
+            items = [it for it in sc.get("items") or []
+                     if it["kind"] == kind]
+            if not items:
+                votes.append(False)
+                continue
+            near = max(items, key=lambda t: t["area"])   # 最近的（最大）那个
+            votes.append(near["color"] == want)
 
-        if best is None:
-            self.log("工位 %s：取不到画面 -> RSP TIMEOUT" % idx)
-            self.link.send_result(req, "TIMEOUT", [])
-            self.state = "WAIT_STOP"
-            return
-        scene = best
-
-        items = scene.get("items") or []
-        # 一局里两个任务连着做：看画面里有球还是有圆台，自动切阶段
-        balls = [it for it in items if it["kind"] == "ball"]
-        frus = [it for it in items if it["kind"] == "frustum"]
-        if balls:
-            self.phase = "ball"
-        elif frus:
-            self.phase = "frustum"
-        chosen = balls if balls else frus
-        target_word = self.task_colors.get(self.phase, self.target_word)
-
-        self.log("工位 %s：%s阶段，看到 %d 个目标"
-                 % (idx, "小球" if self.phase == "ball" else "圆台",
-                    len(chosen)))
-
-        from colors import to_letter as letter
-        recs = []
-        for it in chosen[:3]:
-            z = Z_BALL if it["kind"] == "ball" else Z_FRUSTUM
-            x, y = pixel_to_mm(it["cx"], it["cy"], z)
-            recs.append((letter(it["color"], "?"), x, y, z,
-                         100 if it["color"] == target_word else 60))
-
-        if not recs:
-            # 没有可抓目标（可能是到了安置区 —— 那属于任务 4，由队友的程序负责）
-            self.log("工位 %s：没有可抓目标 -> RSP EMPTY" % idx)
-            self.link.send_result(req, "EMPTY", [])
-            self.state = "WAIT_STOP"
-            return
-
-        ok, _ = self.link.send_result(req, "OK", recs)
-        self._send_place_any(req, best_frame)
+        ok = (sum(votes) * 2 > len(votes)) if votes else False
+        self.link.send_judge(request_id, ok)
+        self.log("任务点 %d（球位 %d）：目标=%s 看到=%s → %s"
+                 % (station, obj_index, want or "?",
+                    "%d/%d 帧匹配" % (sum(votes), len(votes)),
+                    "YES" if ok else "NO"))
         self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
-    def _send_place_any(self, req, frame=None):
-        """只有小球阶段发 PLACE（排爆桶）
+    def _as_int(self, value, default=0):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
 
-        圆台放安置区属于**任务 4**（队友负责：认三个黑环 + 清场 + 放），
-        这边只管把圆台抓起来，坐标已经在 RSP 里给过了。
-        """
-        if self.phase == "ball":
-            return self._send_place(req, frame)
-        self.log("圆台阶段：放置由任务4（安置区）负责，这里不发 PLACE")
-        return False
+    # ---------------- 扫码（二进制那一路）----------------
+    def scan_and_send(self):
+        """板子发 S_SCAN 时调用：扫一次二维码 → 回 T_QR(a,b,c,conf)"""
+        try:
+            from qr.scan import take_one
+            from qr.task import EXPLOSIVE, RESCUE, ZONE, parse_qr
+            from colors import to_word
+        except Exception as e:
+            self.log("扫码模块不可用: %s" % e)
+            return False
 
-    def _send_place(self, req, frame=None):
-        """把放球点（排爆桶）发给板子
+        text, info = take_one(max_ms=self.qr_ms, tries=self.qr_tries)
+        if not text:
+            self.log("没扫到二维码（%s），板子会继续等" % info.get("stage"))
+            return False
+        letters = parse_qr(text)
+        if not letters:
+            self.log("二维码内容不认识: %r" % text)
+            return False
 
-        优先级：
-          1. 标定过的 `place.json` —— 最准，推荐
-          2. 没标定时，如果画面里能看到桶，就用视觉测一个（保底）
-          3. 两个都没有，就不发，让板子用固定值或报错
+        la, lb, lc = letters
+        inv_a = {v: int(k) for k, v in EXPLOSIVE.items()}
+        inv_b = {v: int(k) for k, v in RESCUE.items()}
+        inv_c = {v: int(k) for k, v in ZONE.items()}
+        a, b, c = inv_a.get(la), inv_b.get(lb), inv_c.get(lc)
+        if None in (a, b, c):
+            self.log("颜色编号转换失败: %s" % (letters,))
+            return False
 
-        ⚠️ 为什么不默认用视觉测桶：
-           相机装在机械臂上、跟着臂转。放球时臂要转到"面向桶"的方向，
-           而这个角度**每颗球都不一样**（中间球 180°，两边的球 160°/200°），
-           相机位姿每次不同 → 观察位标定的单应矩阵在放球位姿不适用。
-           好在小车放球时**不动**，桶在臂基座系里是常数 → 标定一次最稳。
-        """
-        p = self.place
-        if p is not None:
-            ok, _ = self.link.send_place(req, p["x"], p["y"], p["z"], 100)
-            self.log("放置点(标定值) (%.0f, %.0f) z=%.0f -> %s"
-                     % (p["x"], p["y"], p["z"], "ACK" if ok else "无响应"))
-            return ok
+        # 板子这一帧没有 ACK，连发两次降低丢帧概率（第二次到达时已被忽略）
+        self.link.send_qr(a, b, c, 100)
+        time.sleep(0.03)
+        self.link.send_qr(a, b, c, 100)
 
-        if frame is not None:
-            try:
-                from bucket import detect_bucket
-                cands = detect_bucket(frame)
-            except Exception as e:
-                self.log("桶检测不可用: %s" % e)
-                cands = []
-            h = frame.shape[0] if hasattr(frame, "shape") else 0
-            # 兜底要保守：可信度够高、且不在画面最下沿（那里常有黑色边框/线）
-            good = [d for d in cands
-                    if d["conf"] >= 80 and (not h or d["cy"] < 0.90 * h)]
-            if good:
-                d = good[0]
-                x, y = pixel_to_mm(d["cx"], d["cy"], Z_BUCKET)
-                ok, _ = self.link.send_place(req, x, y, Z_BUCKET, int(d["conf"]))
-                self.log("放置点(视觉兜底) (%.0f, %.0f) z=%.0f conf=%d -> %s"
-                         % (x, y, Z_BUCKET, d["conf"],
-                            "ACK" if ok else "无响应"))
-                return ok
+        self.task_colors = {"ball": to_word(la), "frustum": to_word(lb)}
+        self.palette = [to_word(la), to_word(lb), to_word(lc)]
+        self.target_word = to_word(la)
+        self.log("扫码结果：排爆物=%d(%s) 救援目标=%d(%s) 安置区=%d(%s)"
+                 % (a, la, b, lb, c, lc))
+        return True
 
-        self.log("没有 place.json、画面里也没看到桶 -> 不发 PLACE"
-                 "（先跑 place_point.py --set x y）")
-        return False
+    def _on_qr_state(self, state, arg):
+        """二进制 T_STATE 回调（板子：要到扫码任务了 / 开始扫码）"""
+        from serial_link import S_AT_TASK, S_SCAN
+        if state == S_SCAN:
+            self.log("板子要求扫码（T_STATE S_SCAN）")
+            self.scan_and_send()
+        elif state == S_AT_TASK:
+            self.log("板子到了扫码任务（T_STATE S_AT_TASK, arg=%d）" % arg)
 
     def run(self, duration=None):
         t0 = time.time()
+        # 二进制那一路（扫码）挂到链路层的回调上
+        self.link.on_state = self._on_qr_state
         self.link.start_heartbeat()
         self.handshake()
         try:
@@ -384,21 +348,18 @@ def demo():
     mcu = McuSim(b, verbose=False)
     mcu.start()
 
-    # 假识别器：奇数帧红圆台、偶数帧绿圆台
+    # 假识别器：永远看到一颗红球（目标色就是红）
     seq = {"n": 0}
 
     def fake_detect(frame):
         seq["n"] += 1
-        color = "red" if seq["n"] % 2 == 1 else "green"
-        return {"items": [{"color": color, "kind": "ball", "shape": "B",
+        return {"items": [{"color": "red", "kind": "ball", "shape": "B",
                            "cx": 640, "cy": 360, "r": 40, "area": 5000,
                            "conf": 3}],
-                "bucket": {"cx": 900, "cy": 400, "r": 38, "area": 4500,
-                           "conf": 80}}
+                "bucket": None}
 
     ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "B"))
-    # 演示里给一个放球点（真机上是 place.json）
-    ctrl.place = {"x": 210.0, "y": -215.0, "z": 65.0}
+    ctrl.task_colors = {"ball": "red", "frustum": "darkblue"}
     ctrl.log("=== 场景开始 ===")
 
     def pump(seconds=0.4):
@@ -411,11 +372,11 @@ def demo():
     pump()
     mcu.prep("M", 2, "color")
     pump(0.2)
-    mcu.stop_disc(1)
+    mcu.stop_disc(7, 3, 1)      # 请求号 7、任务点 3、球位 1
     pump(0.6)
     mcu.done("OK")
     pump()
-    mcu.stop_disc(2)
+    mcu.stop_disc(8, 3, 2)      # 任务点 3、球位 2
     pump(0.6)
 
     ctrl.log("=== 场景结束 ===")
@@ -425,10 +386,10 @@ def demo():
     assert ctrl.ready, "握手应当成功"
     assert ctrl.task_done == 1, "期望成功 1 次"
     assert ctrl.task_fail == 0, "期望失败 0 次"
-    assert mcu.places, "应当发过 PLACE（排爆桶放球点）"
     assert mcu.results, "应当发过 RSP"
-    print("\n演示通过 ✅（RSP %d 条，PLACE %d 条）"
-          % (len(mcu.results), len(mcu.places)))
+    assert mcu.results[0].get("answer") == "YES", "红球对红目标应当回 YES"
+    print("\n演示通过 ✅（RSP %d 条，最后一条=%s）"
+          % (len(mcu.results), mcu.results[-1].get("answer")))
 
 
 def load_task(path="task.json"):
@@ -475,6 +436,9 @@ def main():
                     help="任务1（二维码）写出的颜色文件，默认 task.json")
     ap.add_argument("--no-task-json", action="store_true",
                     help="不读 task.json，完全用命令行参数")
+    ap.add_argument("--palette", default=None,
+                    help="本局颜色字母，逗号分隔（如 R,D,B）；"
+                         "扫码成功后会自动设置，这里只是手动兜底")
     args = ap.parse_args()
 
     if args.demo:
@@ -519,8 +483,9 @@ def main():
     ctrl.task_colors = task_colors
     if task_colors.get("ball"):
         ctrl.target_word = task_colors["ball"]
-    print("主控启动（负责任务 2/3），目标 %s/%s，色板 %s，租约 %s"
-          % (args.target, args.shape, ctrl.palette or "不限",
+    print("主控启动（V1 协议：扫码二进制 + 识别 YES/NO）")
+    print("目标 %s/%s，色板 %s，租约 %s"
+          % (args.target, args.shape, ctrl.palette or "等扫码",
              "开" if lease else "关"))
 
     ctrl.run()

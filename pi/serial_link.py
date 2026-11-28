@@ -25,6 +25,40 @@ PROTO_VER = 1
 # 结果码（RSP 帧的 code 字段）
 RSP_CODES = ("OK", "PARTIAL", "EMPTY", "TIMEOUT", "CAM", "ABORT")
 
+# ---------------- 二进制协议（V1 扫码那一路，和 ASCII 共用一根线）----------------
+# 帧: AA 55 | TYPE | SEQ | LEN | PAYLOAD | CRC8(poly=0x07, 覆盖 TYPE..PAYLOAD)
+QR_HEAD = b"\xAA\x55"
+QR_MAX_PAYLOAD = 64
+T_STATE = 0x20          # 板 → Pi：状态（参数是任务号）
+T_QR = 0x06             # Pi → 板：扫码结果，载荷 4 字节 a,b,c,conf
+
+S_AT_TASK = 0x01
+S_STOPPED = 0x02
+S_SCAN = 0x03
+S_RESCAN = 0x04
+
+
+def crc8(data: bytes) -> int:
+    """CRC-8/ATM：多项式 0x07，初值 0"""
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+def build_qr_frame(mtype, seq, payload=b""):
+    """二进制帧：AA 55 TYPE SEQ LEN PAYLOAD CRC8"""
+    body = bytes([mtype & 0xFF, seq & 0xFF, len(payload)]) + bytes(payload)
+    return QR_HEAD + body + bytes([crc8(body)])
+
+
+def build_qr_payload(a, b, c, conf=100):
+    """T_QR 的 4 字节载荷：排爆物、救援目标、安置区、置信度"""
+    return bytes([int(a) & 0xFF, int(b) & 0xFF, int(c) & 0xFF,
+                  int(conf) & 0xFF])
+
 
 def checksum(payload: bytes) -> int:
     """XOR 校验"""
@@ -202,7 +236,12 @@ class SerialLink:
         self.dedup_hits = 0
 
         self.stats = {"tx": 0, "rx": 0, "crc_err": 0,
-                      "timeout": 0, "retry": 0, "dup": 0, "resync": 0}
+                      "timeout": 0, "retry": 0, "dup": 0, "resync": 0,
+                      "qr_rx": 0}
+
+        # 二进制那一路（V1 扫码）
+        self.qr_seq = 0
+        self.on_state = None        # fn(state, arg)：收到 T_STATE 时回调
 
     # ---------- 底层 ----------
     def _next_seq(self):
@@ -215,45 +254,100 @@ class SerialLink:
             self.buf.extend(data)
 
     def poll(self):
-        """取出所有完整帧，返回 Message 列表（含等待 ACK 期间暂存的）"""
+        """取出所有完整帧，返回 Message 列表（含等待 ACK 期间暂存的）
+
+        同一根线上混着两种帧，**按帧头分发**（和板子 TaskLink.c 的做法一致）：
+            AA 55 ...  → 二进制（扫码那一路），走 self.on_state 回调
+            $...\\n     → ASCII（STOP / DONE / ACK），返回 Message
+        """
         self._drain()
         out = []
-        while True:
-            idx = self.buf.find(b"\n")
-            if idx < 0:
+        while self.buf:
+            # ---- 二进制帧 ----
+            if self.buf.startswith(QR_HEAD):
+                if len(self.buf) < 5:
+                    break
+                ln = self.buf[4]
+                if ln > QR_MAX_PAYLOAD:
+                    del self.buf[0]
+                    self.stats["crc_err"] += 1
+                    continue
+                total = 6 + ln
+                if len(self.buf) < total:
+                    break
+                frame = bytes(self.buf[:total])
+                del self.buf[:total]
+                if crc8(frame[2:5 + ln]) != frame[5 + ln]:
+                    self.stats["crc_err"] += 1
+                    continue
+                self.stats["rx"] += 1
+                self.stats["qr_rx"] += 1
+                self.last_rx = time.time()
+                self._on_binary(frame[2], frame[3], frame[5:5 + ln])
+                continue
+
+            # ---- ASCII 帧 ----
+            if self.buf[0:1] == b"$":
+                idx = self.buf.find(b"\n")
+                if idx < 0:
+                    if len(self.buf) > MAX_LEN * 2:
+                        self.buf.clear()
+                    break
+                line = bytes(self.buf[:idx + 1])
+                del self.buf[:idx + 1]
+
+                # 重同步：行里出现第二个 '$' 说明前面是垃圾，从最后一个 '$' 重解
+                if line.count(b"$") > 1:
+                    line = line[line.rfind(b"$"):]
+                    self.stats["resync"] += 1
+
+                if len(line) > MAX_LEN:
+                    continue
+                msg = parse_line(line)
+                if msg is None:
+                    if line.strip():
+                        self.stats["crc_err"] += 1
+                    continue
+                self.stats["rx"] += 1
+                self.last_rx = time.time()
+                if msg.type in ("HB", "ACK", "NAK"):
+                    continue
+                # 重传的帧：回 ACK 让对端停止重发，但不再交给业务层
+                if self._is_dup(msg):
+                    self.stats["dup"] += 1
+                    self.ack(msg.seq)
+                    continue
+                out.append(msg)
+                continue
+
+            # ---- 垃圾字节：跳到下一个可能的帧头 ----
+            cands = [x for x in (self.buf.find(QR_HEAD), self.buf.find(b"$"))
+                     if x >= 0]
+            if cands:
+                del self.buf[:min(cands)]
+            else:
                 if len(self.buf) > MAX_LEN * 2:
                     self.buf.clear()
                 break
-            line = bytes(self.buf[:idx + 1])
-            del self.buf[:idx + 1]
-
-            # 重同步：行里出现第二个 '$' 说明前面是垃圾，从最后一个 '$' 重解
-            if line.count(b"$") > 1:
-                line = line[line.rfind(b"$"):]
-                self.stats["resync"] += 1
-
-            if len(line) > MAX_LEN:
-                continue
-            msg = parse_line(line)
-            if msg is None:
-                if line.strip():
-                    self.stats["crc_err"] += 1
-                continue
-            self.stats["rx"] += 1
-            self.last_rx = time.time()
-            if msg.type in ("HB", "ACK", "NAK"):
-                continue
-            # 重传的帧：回 ACK 让对端停止重发，但不再交给业务层
-            if self._is_dup(msg):
-                self.stats["dup"] += 1
-                self.ack(msg.seq)
-                continue
-            out.append(msg)
+            self.stats["resync"] += 1
 
         if self._pending:
             out = self._pending + out
             self._pending = []
         return out
+
+    def _on_binary(self, mtype, seq, payload):
+        """二进制帧分发：目前只有 T_STATE（板子开始扫码）"""
+        if mtype == T_STATE and len(payload) >= 2:
+            state = payload[0]
+            arg = payload[1] | ((payload[2] << 8) if len(payload) >= 3 else 0)
+            if state & 0x80:            # 有符号就转回来（正常用不到）
+                arg -= 0x10000
+            if self.on_state is not None:
+                try:
+                    self.on_state(state, arg)
+                except Exception as e:
+                    print("[link] on_state 回调出错:", e)
 
     def _is_dup(self, msg):
         key = (msg.type, msg.seq)
@@ -279,6 +373,27 @@ class SerialLink:
         """发 RSP 多点结果帧（带请求号，板子能对上号）"""
         fields = build_result_fields(req_seq, code, items)
         return self.send_reliable("RSP", *fields)
+
+    def send_judge(self, req_seq, ok):
+        """V1 用：回 YES / NO（板子只认这两个）
+
+        帧: $RSP,<seq>,<req_seq>,YES|NO*CC
+        """
+        return self.send_reliable("RSP", clamp_int(req_seq, 0, 99999),
+                                  "YES" if ok else "NO")
+
+    def send_qr(self, a, b, c, conf=100):
+        """V1 用：回扫码结果（二进制 T_QR，载荷 4 字节）
+
+        a=排爆物编号 b=救援目标编号 c=安置区编号 conf=置信度
+        """
+        self.qr_seq = (self.qr_seq + 1) & 0xFF
+        frame = build_qr_frame(T_QR, self.qr_seq,
+                               build_qr_payload(a, b, c, conf))
+        with self._tx_lock:
+            self.tr.write(frame)
+            self.stats["tx"] += 1
+        return self.qr_seq
 
     def send_place(self, req_seq, x, y, z, conf=100):
         """发放置坐标（排爆桶位置）—— 桶是容器，不是抓取目标

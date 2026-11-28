@@ -17,12 +17,20 @@ from serial_link import SerialLink, SerialTransport, make_fake_pair
 
 
 def parse_result(m):
-    """解析 RSP 帧 → dict(req_seq, ver, code, items=[(color,x,y,z,conf)])
+    """解析 RSP 帧 → dict
 
-    RSP 字段: req_seq, ver, code, count, [color,x,y,z,conf] × count
+    两种格式都认：
+      V1 短包：  RSP,seq,req_seq,YES|NO          → {"answer": "YES"/"NO"}
+      旧的长包： RSP,seq,req_seq,ver,code,count,[color,x,y,z,conf]×count
     """
     try:
         req = int(m.field(0))
+        if len(m.fields) == 2:
+            ans = m.field(1, "")
+            if ans not in ("YES", "NO"):
+                return None
+            return {"req_seq": req, "answer": ans}
+
         ver = int(m.field(1))
         code = m.field(2)
         n = int(m.field(3))
@@ -114,9 +122,13 @@ class McuSim:
                     if r is not None:
                         self.results.append(r)
                         if self.verbose:
-                            print("[MCU] RSP req=%s code=%s 目标 %d 个: %s"
-                                  % (r["req_seq"], r["code"], len(r["items"]),
-                                     r["items"]))
+                            if "answer" in r:
+                                print("[MCU] RSP req=%s -> %s"
+                                      % (r["req_seq"], r["answer"]))
+                            else:
+                                print("[MCU] RSP req=%s code=%s 目标 %d 个: %s"
+                                      % (r["req_seq"], r["code"], len(r["items"]),
+                                         r["items"]))
                 if self.verbose:
                     print("[MCU] 收到 %-6s seq=%-3s %s"
                           % (m.type, m.seq, ",".join(m.fields)))
@@ -131,9 +143,19 @@ class McuSim:
                   % (mtype, seq, ",".join(str(f) for f in fields)))
         return seq
 
-    def stop_disc(self, idx):
-        """圆盘停稳"""
-        return self.send("STOP", idx)
+    def stop_disc(self, req, station=3, obj=0):
+        """V1：STOP,seq,请求号,任务点,球位"""
+        return self.send("STOP", req, station, obj)
+
+    def request_scan(self):
+        """V1：板子要到扫码任务了（二进制 T_STATE）"""
+        from serial_link import S_AT_TASK, S_SCAN, build_qr_frame, T_STATE
+        f1 = build_qr_frame(T_STATE, 1, bytes([S_AT_TASK, 1, 0]))
+        f2 = build_qr_frame(T_STATE, 2, bytes([S_SCAN, 0, 0]))
+        self.link.tr.write(f1 + f2)
+        if self.verbose:
+            print("[MCU] 发送 T_STATE 扫码请求（二进制）")
+        return 2
 
     def arrived(self):
         return self.send("ARRIVED")
