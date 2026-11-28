@@ -7,6 +7,7 @@
 
 | # | 位置 | 问题 | 建议 |
 |---|---|---|---|
+| 0 | `TaskLink.c` `#define CarMaxFields 4U` | **ARM 帧有 5 个字段**（类型、帧序号、轴、速度、时长），`SplitCarFrame()` 见到第 5 个逗号就 `return 0` → ARM 帧被整条丢弃、连 ACK 都没有 | 改成 `5U`（ACK/DONE/STOP/RSP 都不超过 4，改大不影响） |
 | 1 | `TaskLink.c::HandleQrFrame` | `T_QR` 收到就 `qr_waiting=0`，**没有 ACK、没有重发**。这一帧丢半个字节，板子永远停在 `M1_Wait_Qr` | 板子加 2s 超时重发 `S_SCAN`；或 Pi 连发 2~3 次（我已做成连发 2 次） |
 | 2 | `CarApp.c::M4_Mission_Work_Run` | `MISS` 后**无条件**再 `RequestDetect`，没有次数上限。Pi 若一直回 NO（颜色不对/镜头糊），原地死循环 | 加最多 5 次，超时 `Mission_Stopped` + `TaskLink_ReportArmDone(0)` |
 | 3 | `TaskLink.c` 全文 | **没有心跳/断链检测**：Pi 挂了板子不知道，只会一直等 | 加"发出 STOP 后 N 秒没 RSP → `DONE,FAIL`" |

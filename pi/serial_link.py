@@ -382,6 +382,31 @@ class SerialLink:
         return self.send_reliable("RSP", clamp_int(req_seq, 0, 99999),
                                   "YES" if ok else "NO")
 
+    def send_arm(self, axis, speed, ms):
+        """让板子转一下机械臂（视觉对中用）
+
+        帧: $ARM,<seq>,<轴>,<速度>,<时长ms>*CC
+        轴: Y=云台左右 / R=伸缩 / G=夹爪 / L=升降
+        速度: -100~100（和板子 Servo 的速度单位一致）
+        时长: ms，0 = 立即停
+        """
+        return self.send_reliable("ARM", str(axis).upper()[:1],
+                                  clamp_int(speed, -100, 100),
+                                  clamp_int(ms, 0, 20000))
+
+    def wait_done(self, timeout=2.0):
+        """等一条 DONE（板子动作做完会发 DONE,seq,OK|FAIL）
+
+        返回 True/False = 成功/失败或超时
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for msg in self.poll():
+                if msg.type == "DONE":
+                    return msg.field(0, "").upper() != "FAIL"
+            time.sleep(0.005)
+        return False
+
     def send_qr(self, a, b, c, conf=100):
         """V1 用：回扫码结果（二进制 T_QR，载荷 4 字节）
 

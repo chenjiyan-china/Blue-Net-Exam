@@ -333,6 +333,34 @@ def test_mixed_stream():
     check("二进制状态也收到了", states == [S_SCAN], str(states))
 
 
+def test_arm():
+    print("\n[15] ARM 指令：转云台 → 板子回 DONE")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_arm("Y", 30, 120)
+        time.sleep(0.05)
+        check("ARM 送达并收到 ACK", ok)
+        check("板子收到指令", len(mcu.arms) == 1, str(mcu.arms))
+        if mcu.arms:
+            arm = mcu.arms[0]
+            check("轴/速度/时长都对",
+                  arm["axis"] == "Y" and arm["speed"] == 30 and arm["ms"] == 120,
+                  str(arm))
+        done = pi.wait_done(timeout=1.0)
+        check("等到 DONE", done)
+        # 负速度也要能传
+        pi.send_arm("Y", -30, 60)
+        time.sleep(0.05)
+        check("负速度不乱码",
+              len(mcu.arms) == 2 and mcu.arms[1]["speed"] == -30,
+              str(mcu.arms[1:]))
+    finally:
+        mcu.stop()
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -351,6 +379,7 @@ def main():
     test_judge()
     test_qr_binary()
     test_mixed_stream()
+    test_arm()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

@@ -110,6 +110,17 @@ class PiController:
         self.frames = 3          # 每次 STOP 拍几帧，多数投票
         self.qr_ms = 800         # 单帧解码预算
         self.qr_tries = 8        # 最多试几帧
+
+        # ---- 视觉对中（舵机开环会跑偏，所以让 Pi 一边转一边看）----
+        self.mode = "servo"      # servo=边转边对中 / judge=只回 YES/NO
+        self.arm_speed = 30      # 云台转动速度（板子 Servo 单位）
+        self.arm_sign = 1        # 云台方向：目标在右边时，速度取 +1 倍还是 -1 倍
+        self.coarse_ms = 0       # 第一次粗转（0=不做，交给板子先转到位）
+        self.fine_ms = 120       # 单次微调时的最大时长
+        self.ms_per_px = 1.2     # 标定值：横向 1 像素 ≈ 多少 ms 的转动
+        self.tol_px = 20         # 居中容差
+        self.align_steps = 10    # 最多微调几步
+
         self.verbose = verbose
         self.state = "IDLE"
         self.task_done = 0
@@ -224,17 +235,30 @@ class PiController:
         return self.detect(frame)
 
     def on_stop(self, request_id, station, obj_index=0):
-        """板子停车问一句：「眼前这个是不是目标？」→ 只回 YES / NO
+        """板子停车问一句：「眼前这个是不是目标？」
 
-        按用户确认的流程：
-          · 任务点 3（M3 小球）：车停到每个球位前面，一次只看得到一颗球
-          · 任务点 4（M4 圆台）：停一次看**转盘上最近的那个**，不匹配就待机等下一个
-        所以这里只判"眼前这个是不是目标色"，不报坐标、不报多个目标。
+        * 是目标 → **先把云台对中**（发 ARM 一小步一小步转，直到目标在画面中间）
+        * 然后回 `RSP,seq,req,YES`，板子直接夹取（不用再盲转）
+
+        对中的原因：舵机开环，转过去再回正会偏一点，靠时间硬转永远差几度。
+        让它"转一下 → 看一眼 → 再转一点"，偏多少转多少，就能收敛到中间。
         """
         self.state = "DETECT"
         kind = "frustum" if station == 4 else "ball"
         want = self.task_colors.get(kind) or self.target_word
 
+        ok = self._match(kind, want, station)
+
+        if ok and self.mode == "servo":
+            self.log("任务点 %d：确认是目标，开始对中" % station)
+            if not self.visual_center(kind, want):
+                self.log("⚠ 对中没收敛到 ±%dpx，仍回 YES（目标确实在）" % self.tol_px)
+
+        self.link.send_judge(request_id, ok)
+        self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+
+    def _match(self, kind, want, station=0):
+        """拍几帧投票：眼前这个东西是不是目标色"""
         votes = []
         for _ in range(max(self.frames, 1)):
             frame = self._grab()
@@ -245,8 +269,7 @@ class PiController:
             except Exception as e:
                 self.log("识别异常: %s" % e)
                 continue
-            items = [it for it in sc.get("items") or []
-                     if it["kind"] == kind]
+            items = [it for it in sc.get("items") or [] if it["kind"] == kind]
             if not items:
                 votes.append(False)
                 continue
@@ -254,12 +277,57 @@ class PiController:
             votes.append(near["color"] == want)
 
         ok = (sum(votes) * 2 > len(votes)) if votes else False
-        self.link.send_judge(request_id, ok)
-        self.log("任务点 %d（球位 %d）：目标=%s 看到=%s → %s"
-                 % (station, obj_index, want or "?",
-                    "%d/%d 帧匹配" % (sum(votes), len(votes)),
+        self.log("任务点 %d：目标=%s → %d/%d 帧匹配 → %s"
+                 % (station, want or "?", sum(votes), len(votes),
                     "YES" if ok else "NO"))
-        self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+        return ok
+
+    # ---------------- 视觉对中（舵机开环补偿）----------------
+    def visual_center(self, kind, want):
+        """把目标转到画面正中：粗转一次 → 反复"看一眼、转一点"直到居中
+
+        返回 True = 已居中；False = 没收敛（超步数 / 丢目标 / 板子没回应）
+        """
+        if self.coarse_ms:
+            self.log("粗转 %d ms（先转个大半，剩下靠微调）" % self.coarse_ms)
+            ok, _ = self.link.send_arm("Y", self.arm_speed * self.arm_sign,
+                                       self.coarse_ms)
+            if not ok:
+                self.log("粗转没收到 ACK")
+            self.link.wait_done(self.coarse_ms / 1000.0 + 1.0)
+
+        for step in range(1, self.align_steps + 1):
+            frame = self._grab()
+            if frame is None:
+                self.log("对中：取不到画面")
+                return False
+            sc = self._detect_scene(frame, want=kind)
+            items = [it for it in sc.get("items") or [] if it["kind"] == kind]
+            if not items:
+                self.log("对中：画面里看不到目标了")
+                return False
+            near = max(items, key=lambda t: t["area"])
+            width = frame.shape[1]
+            dx = near["cx"] - width / 2.0
+
+            if abs(dx) <= self.tol_px:
+                self.log("对中完成：偏差 %.0f px（第 %d 步）" % (dx, step - 1))
+                return True
+
+            ms = int(round(abs(dx) * self.ms_per_px))
+            ms = max(25, min(ms, self.fine_ms))
+            sign = 1 if dx > 0 else -1
+            self.log("对中第 %d 步：偏差 %+.0f px -> 转 %d ms"
+                     % (step, dx, ms))
+            ok, _ = self.link.send_arm("Y", sign * self.arm_speed * self.arm_sign,
+                                       ms)
+            if not ok:
+                self.log("对中：ARM 没收到 ACK")
+                return False
+            self.link.wait_done(ms / 1000.0 + 0.8)
+
+        self.log("对中：%d 步还没收敛，放弃" % self.align_steps)
+        return False
 
     def _as_int(self, value, default=0):
         try:
@@ -360,6 +428,7 @@ def demo():
 
     ctrl = PiController(pi, CameraStub(), fake_detect, target=("R", "B"))
     ctrl.task_colors = {"ball": "red", "frustum": "darkblue"}
+    ctrl.mode = "judge"          # 演示里没有真画面，跳过对中
     ctrl.log("=== 场景开始 ===")
 
     def pump(seconds=0.4):
@@ -439,6 +508,19 @@ def main():
     ap.add_argument("--palette", default=None,
                     help="本局颜色字母，逗号分隔（如 R,D,B）；"
                          "扫码成功后会自动设置，这里只是手动兜底")
+    ap.add_argument("--mode", default="servo", choices=["servo", "judge"],
+                    help="servo=先对中再回 YES（默认）/ judge=只回 YES/NO")
+    ap.add_argument("--arm-speed", type=int, default=30, help="云台转动速度")
+    ap.add_argument("--arm-sign", type=int, default=1, choices=[1, -1],
+                    help="云台方向：目标在右时速度取正还是负")
+    ap.add_argument("--coarse-ms", type=int, default=0,
+                    help="第一次粗转毫秒数（填 9000 就是先转 9 秒）")
+    ap.add_argument("--fine-ms", type=int, default=120,
+                    help="单次微调最长毫秒数（越小越稳但步数多）")
+    ap.add_argument("--ms-per-px", type=float, default=1.2,
+                    help="标定：横向 1 像素 ≈ 多少 ms 转动")
+    ap.add_argument("--tol-px", type=int, default=20, help="居中容差（像素）")
+    ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
     args = ap.parse_args()
 
     if args.demo:
@@ -481,6 +563,14 @@ def main():
                         target=(args.target, args.shape), lease=lease,
                         palette=palette)
     ctrl.task_colors = task_colors
+    ctrl.mode = args.mode
+    ctrl.arm_speed = args.arm_speed
+    ctrl.arm_sign = args.arm_sign
+    ctrl.coarse_ms = args.coarse_ms
+    ctrl.fine_ms = args.fine_ms
+    ctrl.ms_per_px = args.ms_per_px
+    ctrl.tol_px = args.tol_px
+    ctrl.align_steps = args.align_steps
     if task_colors.get("ball"):
         ctrl.target_word = task_colors["ball"]
     print("主控启动（V1 协议：扫码二进制 + 识别 YES/NO）")

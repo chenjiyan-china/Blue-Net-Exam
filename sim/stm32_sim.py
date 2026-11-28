@@ -71,6 +71,8 @@ class McuSim:
         self.places = []            # 解析后的 PLACE（放球点）
         self.clears = []            # 解析后的 CLEAR（安置区清场点）
         self.pi_ready = False       # 收到过 Pi 的 HELLO
+        self.arms = []              # 收到的 ARM 指令
+        self._arm_done_at = 0.0     # 模拟"动作做完"的时刻
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
         self._thread = None
@@ -129,9 +131,21 @@ class McuSim:
                                 print("[MCU] RSP req=%s code=%s 目标 %d 个: %s"
                                       % (r["req_seq"], r["code"], len(r["items"]),
                                          r["items"]))
+                if m.type == "ARM":
+                    try:
+                        axis = m.field(0, "Y")
+                        speed = int(m.field(1, 0))
+                        ms = int(m.field(2, 0))
+                    except (TypeError, ValueError):
+                        axis, speed, ms = "Y", 0, 0
+                    self.do_arm(axis, speed, ms)
                 if self.verbose:
                     print("[MCU] 收到 %-6s seq=%-3s %s"
                           % (m.type, m.seq, ",".join(m.fields)))
+            # 模拟动作做完 -> 回 DONE
+            if self._arm_done_at and time.time() >= self._arm_done_at:
+                self._arm_done_at = 0.0
+                self.send("DONE", "OK")
             self.link.heartbeat()
             time.sleep(0.002)
 
@@ -156,6 +170,15 @@ class McuSim:
         if self.verbose:
             print("[MCU] 发送 T_STATE 扫码请求（二进制）")
         return 2
+
+    def do_arm(self, axis, speed, ms):
+        """模拟板子执行 ARM 指令（只记时间，不真转）"""
+        self.arms.append({"axis": axis, "speed": speed, "ms": ms})
+        # 真板子要转 ms 毫秒；仿真里封顶 0.05s，免得测试等 9 秒
+        self._arm_done_at = time.time() + min(ms / 1000.0, 0.05)
+        if self.verbose:
+            print("[MCU] ARM %s %+d %dms" % (axis, speed, ms))
+        return len(self.arms)
 
     def arrived(self):
         return self.send("ARRIVED")
