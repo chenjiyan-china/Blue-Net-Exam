@@ -20,50 +20,44 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 🔵 调试/预览：上车可以删
+#  （扫码/安置区模块归队友，在 ~/projects/qr_zone，不在这个目录里）
 DEV_ONLY = [
-    "webcam.py",
-    "webcam_qr.py",
-    "qrfocus.py",
-    "mission_test.py",
-    "dual_test.py",
-    "qr/analyze.py",
-    "qr/bench.py",
+    "webcam.py",          # 颜色相机网页预览
+    "cam_kill.py",        # 杀占用相机的进程（现场排障也可以留）
 ]
 
 # ❌ 产物
 ARTIFACTS = [
     "__pycache__",
-    "qr/__pycache__",
     "qr_annotated.jpg",
+    "out_*",
 ]
 
 # 🟡 一次性工具（--tools 才删）
 TOOLS = [
-    "cam_devices.py",
-    "calibrate.py",
-    "qr/samples",
+    "cam_devices.py",     # 相机绑定完就不需要
+    "calibrate.py",       # 坐标法标定（v1.6 之后不用）
+    "vision_to_arm.py",   # 只有坐标法才用
+    "place_point.py",     # 同上（放桶坐标常量）
 ]
 
 # 🟢 运行必需 —— 删完检查它们还在
 REQUIRED = [
     "pi_main.py",
     "serial_link.py",
+    "colors.py",
     "camera_conf.py",
     "camera_lease.py",
     "vision.py",
     "ball_color.py",
     "detect_scene_v3.py",
     "bucket.py",
-    "vision_to_arm.py",
-    "place_point.py",
-    "qr/__init__.py",
-    "qr/task.py",
-    "qr/auto.py",
-    "qr/scan.py",
+    "stabilizer.py",
 ]
 
 # 配置（不在 git，但运行时必须有）
-CONFIGS = ["cameras.json", "calib.json", "place.json"]
+#  camras.json 必需；calib/place 只有坐标法才用
+CONFIGS = ["cameras.json"]
 
 
 def size_of(path):
@@ -119,14 +113,15 @@ def main():
         print("  ✗ 缺少必需文件：%s" % ", ".join(missing_req))
         print("  → 说明这个目录不完整，先别删")
         return 1
-    print("  ✓ 14 个运行时文件都在")
+    print("  ✓ %d 个运行时文件都在" % len(REQUIRED))
 
     print("\n配置检查")
     for f in CONFIGS:
         ok = f not in missing_cfg
         print("  [%s] %s" % ("✓" if ok else "!", f))
     if missing_cfg:
-        print("  ⚠ 缺配置会让标定/放球点失效，确认是不是真的还没标定")
+        print("  ⚠ 缺 cameras.json 会导致相机角色取不到，先跑 cam_devices.py --map")
+    print("  （calib.json / place.json 只有坐标法才用，v1.6 走视觉对中，不需要）")
 
     if not args.yes:
         print("\n这是预览，没有删任何东西。确认无误后加 --yes 执行。")
