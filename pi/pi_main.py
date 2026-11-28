@@ -257,7 +257,8 @@ class PiController:
             AIM FAIL → 是目标但没对中（可以按兜底策略处理）
         """
         self.state = "DETECT"
-        # 任务点：3=小球 4=圆台 5=安置区
+        # station 用的是**板子的锚点编号**（M3/M4/M5），不是"第几个任务"：
+        #   3 = M3 排爆球（任务2）   4 = M4 圆台（任务3）   5 = M5 安置区（任务4）
         if station == 5:
             self.on_zone_stop(request_id)
             return
@@ -373,7 +374,7 @@ class PiController:
         self.log("对中：%d 步还没收敛，放弃" % self.align_steps)
         return False
 
-    # ---------------- 安置区（任务点 5，模块归队友）----------------
+    # ---------------- 安置区（工位 5 = 板子的 M5，模块归队友）----------------
     def _zone_module(self):
         """找到队友的 pi_vision.zone + config"""
         import importlib
@@ -419,7 +420,7 @@ class PiController:
         return zone_mod.pick(res, want_id)
 
     def on_zone_stop(self, request_id):
-        """任务点 5（安置区）：找 C 号环 → 对中它 → RSP YES + AIM OK
+        """工位 5（板子 M5 = 安置区，任务 4）：找 C 号环 → 对中 → RSP YES + AIM OK
 
         环里那颗小球由板子 M5 自己拱开（它本来就有清障动作），
         所以这里只要"把哪只环告诉它" —— 通过对中实现，不需要坐标标定。
