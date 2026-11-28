@@ -79,12 +79,15 @@ def main():
     print("\n配置")
     for fn, desc, hint in (
             ("cameras.json", "相机绑定", "跑 cam_devices.py --map"),
-            ("calib.json", "单应矩阵标定", "跑 calibrate.py"),
-            ("place.json", "放球点", "跑 place_point.py --set X Y")):
+            ("calib.json", "单应矩阵标定", "只有坐标法/调试需要"),
+            ("place.json", "放球点", "只有坐标法/调试需要")):
         if os.path.exists(fn):
             line(fn, True, desc)
-        else:
+        elif fn == "cameras.json":
             warn(fn, "%s还没配（%s）" % (desc, hint))
+        else:
+            # v1.6 走视觉对中，这两样不是必需的
+            warn(fn, "%s没配（不影响比赛，%s）" % (desc, hint))
 
     # 5. 相机
     print("\n相机")
@@ -99,6 +102,10 @@ def main():
             warn("没找到 USB 相机", "检查线 / 供电")
         for role in ("color", "qr"):
             dev = cc.device_for(role)
+            if role == "qr" and dev is None:
+                # v1.6：扫码由 pi_main 调 qr.scan 现开现关，插上才有
+                warn("角色 qr", "没插扫码相机（扫码任务时才需要）")
+                continue
             line("角色 %s" % role, dev is not None, str(dev))
     except Exception as e:
         line("相机模块", False, str(e))
