@@ -375,12 +375,21 @@ class SerialLink:
         return self.send_reliable("RSP", *fields)
 
     def send_judge(self, req_seq, ok):
-        """V1 用：回 YES / NO（板子只认这两个）
+        """识别结果：目标匹配吗（**只表示匹配，不表示对中**）
 
         帧: $RSP,<seq>,<req_seq>,YES|NO*CC
         """
         return self.send_reliable("RSP", clamp_int(req_seq, 0, 99999),
                                   "YES" if ok else "NO")
+
+    def send_aim(self, req_seq, ok):
+        """对中结果：视觉对中完成了吗（和识别结果分开）
+
+        帧: $AIM,<seq>,<req_seq>,OK|FAIL*CC
+        板子收到 AIM OK 才去夹；收到 RSP YES 只是"是目标，可以开始对中"。
+        """
+        return self.send_reliable("AIM", clamp_int(req_seq, 0, 99999),
+                                  "OK" if ok else "FAIL")
 
     def send_arm(self, axis, speed, ms):
         """让板子转一下机械臂（视觉对中用）

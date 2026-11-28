@@ -361,6 +361,39 @@ def test_arm():
         mcu.stop()
 
 
+def test_aim():
+    print("\n[16] AIM：对中结果和识别结果分开")
+    a, b = make_fake_pair()
+    pi = SerialLink(a)
+    mcu = McuSim(b, verbose=False)
+    mcu.start()
+    try:
+        ok, _ = pi.send_judge(11, True)
+        time.sleep(0.03)
+        ok2, _ = pi.send_aim(11, True)
+        time.sleep(0.05)
+        check("RSP + AIM 都送达", ok and ok2)
+        check("板子收到 RSP YES",
+              mcu.results and mcu.results[-1].get("answer") == "YES",
+              str(mcu.results[-1] if mcu.results else None))
+        check("板子收到 AIM OK",
+              mcu.aims and mcu.aims[-1]["result"] == "OK",
+              str(mcu.aims[-1] if mcu.aims else None))
+        check("两个请求号对得上",
+              mcu.aims[-1]["req_seq"] == 11 and mcu.results[-1]["req_seq"] == 11,
+              "%s / %s" % (mcu.results[-1], mcu.aims[-1]))
+        # AIM FAIL 也要能传
+        pi.send_aim(12, False)
+        time.sleep(0.05)
+        check("AIM FAIL 传得过来",
+              mcu.aims[-1]["result"] == "FAIL", str(mcu.aims[-1]))
+        # 字段数：AIM 是 4 个（类型、帧序号、请求号、结果）
+        frame = build_frame("AIM", 60, (11, "OK"))
+        check("AIM 是 4 个字段", frame.count(b",") == 3, frame.decode().strip())
+    finally:
+        mcu.stop()
+
+
 def main():
     print("=" * 56)
     print(" 串口协议自测（纯软件，无需硬件）")
@@ -380,6 +413,7 @@ def main():
     test_qr_binary()
     test_mixed_stream()
     test_arm()
+    test_aim()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

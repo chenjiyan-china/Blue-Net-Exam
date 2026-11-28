@@ -190,10 +190,17 @@ class FakePi:
             req = int(fields[0]) if fields else 0
             station = int(fields[1]) if len(fields) > 1 else 3
             want_yes = (self.mode == "yes") or (self.mode == "normal" and self.stops <= 2)
-            if self.mode == "center" and want_yes:
-                self.center_steps()
-            self.log("→ RSP %s" % ("YES" if want_yes else "NO"))
+            self.log("→ RSP %s（只表示是不是目标）"
+                     % ("YES" if want_yes else "NO"))
             self.send("RSP", req, "YES" if want_yes else "NO")
+            if not want_yes:
+                return                      # 不是目标就不对中，也不发 AIM
+
+            aimed = True
+            if self.mode == "center":
+                aimed = self.center_steps()
+            self.log("→ AIM %s（对中结果）" % ("OK" if aimed else "FAIL"))
+            self.send("AIM", req, "OK" if aimed else "FAIL")
 
     def center_steps(self):
         for ms in (120, 60):

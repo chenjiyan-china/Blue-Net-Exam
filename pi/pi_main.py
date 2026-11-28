@@ -237,25 +237,39 @@ class PiController:
     def on_stop(self, request_id, station, obj_index=0):
         """板子停车问一句：「眼前这个是不是目标？」
 
-        * 是目标 → **先把云台对中**（发 ARM 一小步一小步转，直到目标在画面中间）
-        * 然后回 `RSP,seq,req,YES`，板子直接夹取（不用再盲转）
+        两条结果**分开回**，含义不混：
+            $RSP,seq,req,YES|NO   ← 只是"是不是目标色"
+            $AIM,seq,req,OK|FAIL  ← 对中完成了吗（只有 YES 之后才发）
 
-        对中的原因：舵机开环，转过去再回正会偏一点，靠时间硬转永远差几度。
-        让它"转一下 → 看一眼 → 再转一点"，偏多少转多少，就能收敛到中间。
+        板子的用法：
+            RSP NO   → 不是目标，去下一个球位 / 等转盘下一个
+            RSP YES  → 是目标，先别夹，等 AIM
+            AIM OK   → 已经对准，夹
+            AIM FAIL → 是目标但没对中（可以按兜底策略处理）
         """
         self.state = "DETECT"
         kind = "frustum" if station == 4 else "ball"
         want = self.task_colors.get(kind) or self.target_word
 
-        ok = self._match(kind, want, station)
+        matched = self._match(kind, want, station)
+        self.link.send_judge(request_id, matched)
 
-        if ok and self.mode == "servo":
+        if not matched:
+            self.state = "WAIT_STOP"
+            return
+
+        if self.mode == "servo":
             self.log("任务点 %d：确认是目标，开始对中" % station)
-            if not self.visual_center(kind, want):
-                self.log("⚠ 对中没收敛到 ±%dpx，仍回 YES（目标确实在）" % self.tol_px)
-
-        self.link.send_judge(request_id, ok)
-        self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+            aimed = self.visual_center(kind, want)
+            if not aimed:
+                self.log("⚠ 对中没收敛到 ±%dpx，回 AIM FAIL（目标确实是匹配的）"
+                         % self.tol_px)
+            self.link.send_aim(request_id, aimed)
+            self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
+        else:
+            # judge 模式：不做对中，直接告诉板子"可以夹"
+            self.link.send_aim(request_id, True)
+            self.state = "WAIT_DONE"
 
     def _match(self, kind, want, station=0):
         """拍几帧投票：眼前这个东西是不是目标色"""

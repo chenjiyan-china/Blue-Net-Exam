@@ -72,6 +72,7 @@ class McuSim:
         self.clears = []            # 解析后的 CLEAR（安置区清场点）
         self.pi_ready = False       # 收到过 Pi 的 HELLO
         self.arms = []              # 收到的 ARM 指令
+        self.aims = []              # 收到的 AIM（对中结果）
         self._arm_done_at = 0.0     # 模拟"动作做完"的时刻
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
         self.running = False
@@ -119,6 +120,13 @@ class McuSim:
                             print("[MCU] CLEAR req=%s 清场点 (%.1f, %.1f, %.1f) "
                                   "conf=%d" % (p["req_seq"], p["x"], p["y"],
                                                p["z"], p["conf"]))
+                if m.type == "AIM":
+                    aim = {"req_seq": int(m.field(0, 0)),
+                           "result": (m.field(1, "") or "").upper()}
+                    self.aims.append(aim)
+                    if self.verbose:
+                        print("[MCU] AIM req=%s -> %s"
+                              % (aim["req_seq"], aim["result"]))
                 if m.type == "RSP":
                     r = parse_result(m)
                     if r is not None:

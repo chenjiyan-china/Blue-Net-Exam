@@ -57,6 +57,10 @@ class FakeLink:
         self.last_judge = (req, ok)
         return True, 1
 
+    def send_aim(self, req, ok):
+        self.last_aim = (req, ok)
+        return True, 1
+
 
 def make_ctrl(link, dx0, **kw):
     """dx0 = 目标一开始偏右多少像素（正=偏右）"""
@@ -148,22 +152,39 @@ def test_step_limit():
 
 
 def test_on_stop_flow():
-    print("\n[6] 整体流程：对中后回 YES，不匹配回 NO")
+    print("\n[6] 整体流程：RSP 只说『是不是目标』，AIM 说『对没对准』")
     link = FakeLink()
     ctrl = make_ctrl(link, 120)
     ctrl.on_stop(7, 3, 1)
-    check("回 YES", getattr(link, "last_judge", (0, None))[1] is True,
+    check("RSP 回 YES（是目标）", getattr(link, "last_judge", (0, None))[1] is True,
           str(getattr(link, "last_judge", None)))
-    check("回填了请求号", getattr(link, "last_judge", (0,))[0] == 7,
+    check("请求号回填", getattr(link, "last_judge", (0,))[0] == 7,
           str(getattr(link, "last_judge", None)))
+    check("AIM 回 OK（对中了）", getattr(link, "last_aim", (0, None))[1] is True,
+          str(getattr(link, "last_aim", None)))
 
     link2 = FakeLink()
     ctrl2 = make_ctrl(link2, 100)
     ctrl2.task_colors = {"ball": "blue", "frustum": "darkblue"}   # 目标改成蓝
     ctrl2.on_stop(8, 3, 1)
-    check("不是目标回 NO", getattr(link2, "last_judge", (0, None))[1] is False,
+    check("不是目标 → RSP NO", getattr(link2, "last_judge", (0, None))[1] is False,
           str(getattr(link2, "last_judge", None)))
-    check("不是目标就不转", len(link2.arms) == 0, str(link2.arms))
+    check("不是目标 → 不发 AIM", not hasattr(link2, "last_aim"),
+          str(getattr(link2, "last_aim", "（没发）")))
+    check("不是目标 → 一步都不转", len(link2.arms) == 0, str(link2.arms))
+
+
+def test_aim_fail():
+    print("\n[7] 是目标但对不中：RSP YES + AIM FAIL（两个语义分开）")
+    link = FakeLink()
+    ctrl = make_ctrl(link, 10000)      # 偏太多，10 步收不住
+    ctrl.on_stop(9, 3, 1)
+    check("RSP 仍是 YES（目标确实匹配）",
+          getattr(link, "last_judge", (0, None))[1] is True,
+          str(getattr(link, "last_judge", None)))
+    check("AIM 是 FAIL（没对准）",
+          getattr(link, "last_aim", (0, None))[1] is False,
+          str(getattr(link, "last_aim", None)))
 
 
 def main():
@@ -176,6 +197,7 @@ def main():
     test_coarse_then_fine()
     test_step_limit()
     test_on_stop_flow()
+    test_aim_fail()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)
