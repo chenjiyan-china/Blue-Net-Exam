@@ -36,9 +36,6 @@ ARTIFACTS = [
 # 🟡 一次性工具（--tools 才删）
 TOOLS = [
     "cam_devices.py",     # 相机绑定完就不需要
-    "calibrate.py",       # 坐标法标定（v1.6 之后不用）
-    "vision_to_arm.py",   # 只有坐标法才用
-    "place_point.py",     # 同上（放桶坐标常量）
 ]
 
 # 🟢 运行必需 —— 删完检查它们还在

@@ -18,8 +18,6 @@
 ---------------------------
     拍照 → vision.detect_scene（找球/圆台/排爆桶）
         → RSP 回"可抓的目标"（最多 3 个）
-        → 如果画面里有排爆桶，另发一条 PLACE 给它放球的坐标
-          （桶是容器，不是抓取目标）
 """
 import argparse
 import os
@@ -33,40 +31,6 @@ _SIM_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sim"))
 if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
     sys.path.insert(0, _SIM_DIR)
-
-# 目标高度（mm）—— 和高度的唯一定义处保持一致
-try:
-    from vision_to_arm import BALL_H as Z_BALL, TARGET_H as Z_FRUSTUM, \
-        Z_DROP as Z_BUCKET
-except Exception:                       # 独立运行时兜底
-    Z_BALL, Z_FRUSTUM, Z_BUCKET = 34.9, 110.0, 65.0
-
-_V2A = None
-
-
-def _vision_to_arm():
-    """有 calib.json 就用真坐标，没有就返回 None（用占位换算）"""
-    global _V2A
-    if _V2A is None:
-        try:
-            from vision_to_arm import VisionToArm
-            _V2A = VisionToArm.load("calib.json")
-        except Exception:
-            _V2A = False
-    return _V2A or None
-
-
-def pixel_to_mm(cx, cy, h_obj=Z_BALL):
-    """像素 → 机械臂基座坐标（mm）
-
-    标定过就用单应矩阵 + 高度补偿；没标定就退回线性占位（不能用于真抓取）。
-    """
-    v = _vision_to_arm()
-    if v is not None:
-        x, y, _ = v.pixel_to_object(cx, cy, h_obj)
-        return x, y
-    return cx * 0.5, cy * 0.5
-
 
 # ---------------- 视觉接口 ----------------
 class CameraStub:

@@ -62,8 +62,6 @@ def main():
         ("webcam", "颜色预览"),
 
         ("pi_main", "主控"),
-        ("vision_to_arm", "坐标换算"),
-        ("place_point", "放球点"),
     ]
     for name, desc in modules:
         try:

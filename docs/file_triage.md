@@ -27,8 +27,6 @@
 | `ball_color.py` | 色球识别 |
 | `detect_scene_v3.py` | 球/圆台分类 |
 | `bucket.py` | 排爆桶识别（放球点校验用） |
-| `vision_to_arm.py` | 像素 → 机械臂坐标 |
-| `place_point.py` | 读 `place.json`（pi_main 依赖） |
 | `car.service` `install_service.sh` | 开机自启 |
 
 ### 🟡 一次性工具（配好就能删）
@@ -36,7 +34,6 @@
 | 文件 | 什么时候删 |
 |---|---|
 | `cam_devices.py` | **相机绑定完成后**（`cameras.json` 生成了） |
-| `calibrate.py` | **标定完成后**（`calib.json` 生成了） |
 
 > ⚠️ 重刷系统 / 换相机口时要重新绑定 → 建议先留着，最后再删（也就 20KB）
 
