@@ -42,7 +42,7 @@ def _flip(frame):
 
 
 def _profile_dict(name):
-    """按名字找档位：先颜色/预览（camera_conf），再扫码（qr.scan）"""
+    """按名字找档位：main/color/qr 都在 camera_conf 里"""
     if isinstance(name, dict):
         return name
     try:
@@ -52,7 +52,7 @@ def _profile_dict(name):
     except Exception:
         pass
     try:
-        from qr.scan import QR_PROFILE
+        from camera_conf import QR_PROFILE
         if name == "qr":
             return QR_PROFILE
     except Exception:

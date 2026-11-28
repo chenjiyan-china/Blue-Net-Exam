@@ -231,11 +231,24 @@ def test_arm_fields():
 
 def test_binary_qr():
     print("\n[4] 电控原样发扫码请求（二进制）→ 我们回 T_QR")
-    import qr.scan as qs
-    old = qs.take_one
-    qs.take_one = lambda **kw: ("1+5+2", {"stage": "test", "ms": 0})
-    try:
-        ctrl, board = make_ctrl("red")
+    # 模拟队友的 pi_vision.qr（真机上由 --qr-path 指过去）
+    import types
+    fake = types.SimpleNamespace()
+
+    class _Reader:
+        def __init__(self, **kw):
+            pass
+
+        def read(self, frame):
+            return "153", ("1", "5", "3"), {"stage": "test"}
+
+    fake.Reader = _Reader
+    fake.decode = lambda img, ms=0: "153"
+
+    ctrl, board = make_ctrl("red")
+    ctrl._qr_module = lambda: fake
+    ctrl._qr_frames = lambda n: [FakeFrame()]
+    if True:
         board.send_bin(0x20, 1, bytes([0x01, 1, 0]))     # S_AT_TASK
         board.send_bin(0x20, 2, bytes([0x03, 0, 0]))     # S_SCAN
         run(ctrl, board, 0.5)
@@ -243,12 +256,11 @@ def test_binary_qr():
         check("收到 T_QR(0x06)", len(bins) >= 1, "%d 帧" % len(bins))
         if bins:
             check("载荷 4 字节", len(bins[0][2]) == 4, str(list(bins[0][2])))
-            check("a/b/c/conf = 1/5/2/100",
-                  list(bins[0][2]) == [1, 5, 2, 100], str(list(bins[0][2])))
-        check("颜色表已更新", ctrl.task_colors.get("ball") == "blue",
+            check("a/b/c/conf = 1/5/3/100",
+                  list(bins[0][2]) == [1, 5, 3, 100], str(list(bins[0][2])))
+        check("颜色表已更新（1=蓝）", ctrl.task_colors.get("ball") == "blue",
               str(ctrl.task_colors))
-    finally:
-        qs.take_one = old
+        check("安置区颜色（3=黑）", ctrl.palette[-1] == "black", str(ctrl.palette))
 
 
 def main():

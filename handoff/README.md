@@ -73,8 +73,10 @@ Pi 的循环：拍一帧 → 算偏差 dx → 转 `dx × k` 毫秒 → 再看一
 - 颜色用**颜色名**（`red/green/blue/yellow/lightblue/darkblue/black`）
 - 写不出这个文件时，也可以直接给命令行：`--palette R,D,B`
 
-**任务 1 的代码我不碰**：`pi/qr/` 是现成的实现（`qr.scan.take_one()` 一次解码），
-她要换自己的实现也可以，只要最后给出上面那个 JSON。
+**任务 1 的代码我不碰**：扫码相机由我的 `pi_main` 打开取帧，
+**解码调用她的 `pi_vision.qr`**（`Reader.read(frame)` → `(code, (a,b,c), info)`）。
+我把 `~/projects/qr_zone` 加进 `sys.path`，也可以用 `--qr-path` 指别处。
+我原来那份 `pi/qr/` **已删除**。
 
 ---
 

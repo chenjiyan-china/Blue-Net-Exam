@@ -1,9 +1,10 @@
 # 文件清单与清理计划
 
-> ⚠️ **2026-11-28 补记**：清理时 pi/qr/ 被删过一次，导致扫码那一路直接报
-> ModuleNotFoundError: No module named 'qr'。已恢复。
-> **pi/qr/ 是 pi_main 扫码要用的（必留）**，除非改成让队友的程序独占串口。
-> 同理不要删：pi/colors.py（颜色表）、pi/serial_link.py（协议）。
+> **2026-11-28 变更**：`pi/qr/` 已删除 —— 扫码解码改用队友的 `pi_vision.qr`
+> （任务 1 归她）；相机取帧和串口协议仍在我这边。
+> 不再需要 `pi/qr/`、`webcam_qr.py`、`qrfocus.py`、`mission_test.py`、`dual_test.py`。
+>
+> 别误删：`pi/colors.py`（颜色表）、`pi/serial_link.py`（协议）、`pi/camera_conf.py`。
 
 > 上车跑之前，把目录收干净：**只留运行时必需的**。
 > 现在先标记，调试全部完成后再统一删（用 `pi/cleanup_dev.py`）。
@@ -28,8 +29,6 @@
 | `bucket.py` | 排爆桶识别（放球点校验用） |
 | `vision_to_arm.py` | 像素 → 机械臂坐标 |
 | `place_point.py` | 读 `place.json`（pi_main 依赖） |
-| `qr/__init__.py` `qr/task.py` `qr/auto.py` | 二维码解析与解码 |
-| `qr/scan.py` | 里面定义 `QR_PROFILE`，被 camera_lease 用 |
 | `car.service` `install_service.sh` | 开机自启 |
 
 ### 🟡 一次性工具（配好就能删）
@@ -38,7 +37,6 @@
 |---|---|
 | `cam_devices.py` | **相机绑定完成后**（`cameras.json` 生成了） |
 | `calibrate.py` | **标定完成后**（`calib.json` 生成了） |
-| `qr/README.md` `qr/samples/` | 二维码模块交付给别人之后 |
 
 > ⚠️ 重刷系统 / 换相机口时要重新绑定 → 建议先留着，最后再删（也就 20KB）
 
@@ -51,8 +49,6 @@
 | `qrfocus.py` | 拧镜头对焦辅助 | 无 |
 | `mission_test.py` | 流程联调（先扫码再认球） | 无 |
 | `dual_test.py` | 双相机带宽压测 | 无 |
-| `qr/analyze.py` | 批量分析二维码照片 | 无 |
-| `qr/bench.py` | 新旧解码链路跑分 | 无 |
 
 ### ⚪ 现场维护（很小，建议留）
 
@@ -68,7 +64,6 @@
 
 | 路径 | 说明 |
 |---|---|
-| `__pycache__/` `qr/__pycache__/` | Python 缓存 |
 | `qr_annotated.jpg` | 扫码工具的输出 |
 | `out_*/` `qr_out/` | 分析产物 |
 
@@ -98,7 +93,6 @@ python3 cleanup_dev.py --yes --tools
 ```
 
 **`--yes` 删的东西**：🔵 调试/预览 + ❌ 产物
-**`--tools` 额外删**：`cam_devices.py`、`calibrate.py`、`qr/samples/`
 
 删之前它会打印每个文件的路径和大小，并检查运行必需文件是否齐全（缺了就报错不删）。
 
@@ -118,11 +112,6 @@ pi/
 ├── bucket.py
 ├── vision_to_arm.py
 ├── place_point.py
-├── qr/
-│   ├── __init__.py
-│   ├── task.py
-│   ├── auto.py
-│   └── scan.py
 ├── car.service
 ├── install_service.sh
 ├── selfcheck.py          （留着，现场排障）

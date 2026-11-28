@@ -114,7 +114,10 @@ class PiController:
             self.target_word = ""
         self.frames = 3          # 每次 STOP 拍几帧，多数投票
         self.qr_ms = 800         # 单帧解码预算
-        self.qr_tries = 8        # 最多试几帧
+        self.qr_tries = 12       # 最多试几帧
+        self.qr_votes = 2        # 队友的 Reader 要几票一致
+        self.qr_paths = ["~/projects/qr_zone"]   # 队友 pi_vision 的位置
+        self.qr_dev = None       # 临时指定扫码相机
 
         # ---- 视觉对中（舵机开环会跑偏，所以让 Pi 一边转一边看）----
         self.mode = "servo"      # servo=边转边对中 / judge=只回 YES/NO
@@ -355,46 +358,127 @@ class PiController:
             return default
 
     # ---------------- 扫码（二进制那一路）----------------
-    def scan_and_send(self):
-        """板子发 S_SCAN 时调用：扫一次二维码 → 回 T_QR(a,b,c,conf)"""
+    def _qr_module(self):
+        """找到**队友的**扫码模块 pi_vision.qr（任务 1 归她）
+
+        搜索顺序：已经在 sys.path 里 → --qr-path / 默认 ~/projects/qr_zone
+        """
+        import importlib
+        import os
+        import sys
+
+        def try_import():
+            try:
+                return importlib.import_module("pi_vision.qr")
+            except Exception:
+                return None
+
+        mod = try_import()
+        if mod is not None:
+            return mod
+        for p in self.qr_paths:
+            p = os.path.expanduser(p)
+            if os.path.isdir(p) and p not in sys.path:
+                sys.path.insert(0, p)
+                mod = try_import()
+                if mod is not None:
+                    return mod
+        return None
+
+    def _qr_frames(self, limit):
+        """打开扫码相机，逐帧 yield（最多 limit 帧，用完一定释放）
+
+        单独抽出来是为了测试能换成假帧，不用真相机。
+        """
+        import cv2
+
         try:
-            from qr.scan import take_one
-            from qr.task import EXPLOSIVE, RESCUE, ZONE, parse_qr
-            from colors import to_word
+            from camera_conf import (QR_PROFILE, apply_profile, device_for,
+                                     flip_frame)
         except Exception as e:
-            self.log("扫码模块不可用: %s" % e)
+            self.log("相机模块不可用: %s" % e)
+            return
+
+        dev = self.qr_dev or device_for("qr")
+        if dev is None:
+            self.log("没插扫码相机（角色 qr）")
+            return
+
+        cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            self.log("扫码相机打不开: %s" % dev)
+            return
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        try:
+            apply_profile(dev, QR_PROFILE, verbose=False)
+        except Exception:
+            pass
+        try:
+            for _ in range(40):                 # 等自动曝光/白平衡收敛
+                cap.read()
+            for _ in range(max(int(limit), 1)):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                yield flip_frame(frame)
+        finally:
+            cap.release()
+
+    def scan_and_send(self):
+        """板子发 S_SCAN 时调用：扫一次码 → 回 T_QR(a,b,c,conf)
+
+        解码用**队友的** pi_vision.qr；相机和协议是我们这边的。
+        """
+        from colors import from_codes
+
+        mod = self._qr_module()
+        if mod is None:
+            self.log("⚠ 找不到队友的扫码模块 pi_vision.qr"
+                     "（--qr-path 指到 ~/projects/qr_zone）")
             return False
 
-        text, info = take_one(max_ms=self.qr_ms, tries=self.qr_tries)
-        if not text:
-            self.log("没扫到二维码（%s），板子会继续等" % info.get("stage"))
-            return False
-        letters = parse_qr(text)
-        if not letters:
-            self.log("二维码内容不认识: %r" % text)
+        reader = None
+        if hasattr(mod, "Reader"):
+            reader = mod.Reader(budget_ms=self.qr_ms,
+                                votes=self.qr_votes, window=5)
+
+        code = detail = None
+        info = {}
+        for frame in self._qr_frames(self.qr_tries):
+            if reader is not None:
+                code, detail, info = reader.read(frame)
+            else:                                # 老版本只有 decode()
+                code = mod.decode(frame, self.qr_ms)
+                detail = mod.Voter.parse(code) if code else None
+            if code and detail:
+                break
+
+        if not code or not detail:
+            stage = info.get("stage") if isinstance(info, dict) else "?"
+            self.log("没扫到二维码（%s）" % stage)
             return False
 
-        la, lb, lc = letters
-        inv_a = {v: int(k) for k, v in EXPLOSIVE.items()}
-        inv_b = {v: int(k) for k, v in RESCUE.items()}
-        inv_c = {v: int(k) for k, v in ZONE.items()}
-        a, b, c = inv_a.get(la), inv_b.get(lb), inv_c.get(lc)
-        if None in (a, b, c):
-            self.log("颜色编号转换失败: %s" % (letters,))
+        a, b, c = (int(detail[0]), int(detail[1]), int(detail[2]))
+        cols = from_codes(a, b, c)
+        if cols is None:
+            self.log("二维码编号越界: %s" % (detail,))
             return False
+        ball, frustum, zone = cols
 
-        # 板子这一帧没有 ACK，连发两次降低丢帧概率（第二次到达时已被忽略）
+        # 板子这帧没有 ACK，连发两次降低丢帧概率（第二次到达时已被忽略）
         self.link.send_qr(a, b, c, 100)
         time.sleep(0.03)
         self.link.send_qr(a, b, c, 100)
 
-        self.task_colors = {"ball": to_word(la), "frustum": to_word(lb)}
-        self.palette = [to_word(la), to_word(lb), to_word(lc)]
-        self.target_word = to_word(la)
+        self.task_colors = {"ball": ball, "frustum": frustum}
+        self.palette = [ball, frustum, zone]
+        self.target_word = ball
         self.log("扫码结果：排爆物=%d(%s) 救援目标=%d(%s) 安置区=%d(%s)"
-                 % (a, la, b, lb, c, lc))
+                 % (a, ball, b, frustum, c, zone))
         return True
-
     def _on_qr_state(self, state, arg):
         """二进制 T_STATE 回调（板子：要到扫码任务了 / 开始扫码）"""
         from serial_link import S_AT_TASK, S_SCAN
@@ -524,6 +608,11 @@ def main():
                     help="任务1（二维码）写出的颜色文件，默认 task.json")
     ap.add_argument("--no-task-json", action="store_true",
                     help="不读 task.json，完全用命令行参数")
+    ap.add_argument("--qr-path", default=None,
+                    help="队友 pi_vision 的目录（默认 ~/projects/qr_zone）")
+    ap.add_argument("--qr-dev", default=None, help="扫码相机（默认按 qr 角色取）")
+    ap.add_argument("--qr-votes", type=int, default=2,
+                    help="扫码投票票数（默认 2 帧一致）")
     ap.add_argument("--palette", default=None,
                     help="本局颜色字母，逗号分隔（如 R,D,B）；"
                          "扫码成功后会自动设置，这里只是手动兜底")
@@ -583,6 +672,10 @@ def main():
                         palette=palette)
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
+    if args.qr_path:
+        ctrl.qr_paths = [args.qr_path]
+    ctrl.qr_dev = args.qr_dev
+    ctrl.qr_votes = args.qr_votes
     ctrl.arm_speed = args.arm_speed
     ctrl.arm_sign = args.arm_sign
     ctrl.coarse_ms = args.coarse_ms

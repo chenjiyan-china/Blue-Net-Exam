@@ -36,3 +36,24 @@ def to_letter(word, default="?"):
 def to_word(letter, default=None):
     """单字母 -> 颜色名"""
     return COLOR_WORD.get(str(letter).upper()[:1], default)
+
+
+# ---------------- 二维码三位码的数字含义 ----------------
+# A（排爆物=小球）1=蓝 2=绿 3=红
+BALL_BY_CODE = {1: "blue", 2: "green", 3: "red"}
+# B（救援目标=圆台）1=红 2=黄 3=绿 4=浅蓝 5=深蓝 6=黑
+FRUSTUM_BY_CODE = {1: "red", 2: "yellow", 3: "green",
+                   4: "lightblue", 5: "darkblue", 6: "black"}
+# C（安置区）1=红 2=蓝 3=黑
+ZONE_BY_CODE = {1: "red", 2: "blue", 3: "black"}
+
+
+def from_codes(a, b, c):
+    """三位数字 -> (小球色, 圆台色, 安置区色)；越界返回 None"""
+    try:
+        a, b, c = int(a), int(b), int(c)
+    except (TypeError, ValueError):
+        return None
+    if a not in BALL_BY_CODE or b not in FRUSTUM_BY_CODE or c not in ZONE_BY_CODE:
+        return None
+    return BALL_BY_CODE[a], FRUSTUM_BY_CODE[b], ZONE_BY_CODE[c]

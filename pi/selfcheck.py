@@ -58,11 +58,9 @@ def main():
         ("ball_color", "色球识别"),
         ("vision", "视觉总入口"),
         ("bucket", "排爆桶"),
-        ("qr.task", "二维码解析"),
-        ("qr.auto", "解码引擎"),
-        ("qr.scan", "扫码工具"),
+
         ("webcam", "颜色预览"),
-        ("webcam_qr", "二维码预览"),
+
         ("pi_main", "主控"),
         ("vision_to_arm", "坐标换算"),
         ("place_point", "放球点"),
@@ -74,6 +72,26 @@ def main():
         except Exception as e:
             line("%s (%s)" % (name, desc), False,
                  "%s: %s" % (type(e).__name__, e))
+
+    # 3.5 队友的扫码模块
+    print("\n队友模块（任务 1）")
+    try:
+        import importlib
+        import os as _os
+        import sys as _sys
+        mod = None
+        for p in (_os.path.expanduser("~/projects/qr_zone"),):
+            if _os.path.isdir(p) and p not in _sys.path:
+                _sys.path.insert(0, p)
+        try:
+            mod = importlib.import_module("pi_vision.qr")
+        except Exception:
+            mod = None
+        line("pi_vision.qr (扫码)", mod is not None,
+             "有 Reader/decode" if mod is not None else
+             "没找到（--qr-path 指到 ~/projects/qr_zone）")
+    except Exception as e:
+        line("pi_vision.qr", False, str(e))
 
     # 4. 配置文件
     print("\n配置")
@@ -103,7 +121,7 @@ def main():
         for role in ("color", "qr"):
             dev = cc.device_for(role)
             if role == "qr" and dev is None:
-                # v1.6：扫码由 pi_main 调 qr.scan 现开现关，插上才有
+                # 扫码用队友的 pi_vision.qr，插上相机才会有设备
                 warn("角色 qr", "没插扫码相机（扫码任务时才需要）")
                 continue
             line("角色 %s" % role, dev is not None, str(dev))
@@ -134,9 +152,7 @@ def main():
         return 1
     print("=" * 52)
     print(" 全部通过 ✓  可以直接跑：")
-    print("   python3 webcam.py         # 颜色相机 :8080")
-    print("   python3 webcam_qr.py      # 二维码相机 :8091")
-    print("   python3 mission_test.py   # 走一遍流程")
+    print("   python3 pi_main.py /dev/ttyUSB0 --lease   # 主程序")
     return 0
 
 

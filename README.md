@@ -177,16 +177,16 @@ python3 webcam_qr.py         # 二维码相机 :8081
 
 | # | 任务 | 谁做 | 我的代码 |
 |---|---|---|---|
-| 1 | 二维码识别 → A/B/C 三个颜色 | **队友** | 不吃她的代码，只读 `task.json` |
+| 1 | 二维码识别 → A/B/C 三个颜色 | **队友** | 解码调她的 `pi_vision.qr`（`--qr-path`）|
 | **2** | 小球识别 + 抓取 + 排爆桶识别 + 放球 | **我** | `pi_main` `ball_color` `bucket` |
 | **3** | 圆台识别 + 抓取 | **我** | `pi_main` `detect_scene_v3` `vision` |
 | 4 | 安置区三个黑环 + 清场 + 放圆台 | **队友** | 不含，见 `handoff/` |
 
-**接口**：任务 1 把颜色写进 `pi/task.json`：
+**接口**：扫码由我的 `pi_main` 打开扫码相机取帧，**解码调她 `pi_vision.qr.Reader`**
+（默认从 `~/projects/qr_zone` 找，可用 `--qr-path` 指定）。
+扫到三位码后我自己转成颜色，再回板子 `T_QR`。
 
-```json
-{"explosive": "red", "rescue": "darkblue", "zone": "blue"}
-```
+> 我原来那份 `pi/qr/` 已删除（任务 1 全归她）。
 
 我给队友的交接说明在 [`handoff/README.md`](handoff/README.md)。
 

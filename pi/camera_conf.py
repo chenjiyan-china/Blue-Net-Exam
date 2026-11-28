@@ -57,7 +57,13 @@ PROFILES = {
     # 色球识别：饱和度拉满，颜色分离更开
     "color": dict(_COMMON, brightness=0, contrast=55, saturation=100,
                   gamma=300, sharpness=60),
+    # 扫码：对比度优先、降饱和（避免彩边干扰解码）
+    "qr": dict(_COMMON, brightness=4, contrast=62, saturation=55,
+               gamma=320, sharpness=90),
 }
+
+# 扫码档位的别名（老代码里叫 QR_PROFILE）
+QR_PROFILE = PROFILES["qr"]
 
 # 开相机后丢弃的帧数：等自动曝光/白平衡收敛（实测约 40 帧）
 SETTLE_FRAMES = 40

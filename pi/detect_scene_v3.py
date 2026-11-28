@@ -461,7 +461,7 @@ def run_live(args):
     palette = None
     if args.colors:
         try:
-            from qr.task import COLOR_WORD
+            from colors import COLOR_WORD
         except Exception:
             COLOR_WORD = {}
         palette = [COLOR_WORD.get(c.strip().upper()[:1], c.strip())

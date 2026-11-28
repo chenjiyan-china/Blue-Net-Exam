@@ -31,7 +31,7 @@ from detect_scene_v3 import classify, detect_frame, features
 
 # 二维码里的颜色字母 → ball_color 的颜色名
 try:
-    from qr.task import COLOR_WORD as _LETTER2WORD
+    from colors import COLOR_WORD as _LETTER2WORD
 except Exception:                                   # 独立使用时也要能用
     _LETTER2WORD = {"R": "red", "G": "green", "B": "blue", "Y": "yellow",
                     "L": "lightblue", "D": "darkblue", "K": "black"}
