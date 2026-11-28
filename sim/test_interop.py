@@ -387,6 +387,73 @@ def test_zone_center():
     check("AIM 是 OK", aim and aim[0][2] == ["14", "OK"], str(aim[:1]))
 
 
+
+def _frustum_ctrl(color="red", cx=320):
+    ctrl, board = make_ctrl(color, cx=cx)
+    ctrl.task_colors = {"ball": "red", "frustum": "darkblue"}
+    # M4 看到的是圆台，不是球
+    ctrl.detect = lambda f: {
+        "items": [{"color": color, "kind": "frustum", "shape": "F",
+                   "cx": cx, "cy": 240, "r": 40, "area": 5000, "conf": 3}],
+        "bucket": None}
+    return ctrl, board
+
+
+def test_m4_align():
+    print("\n[8] M4 第一段（idx=0）：只对中，不看颜色")
+    # 眼前是红圆台，目标色是深蓝 —— 第一段也不该回 NO
+    ctrl, board = _frustum_ctrl("red", cx=620)
+    ctrl.mode = "judge"          # 先测判定，不测 ARM
+    board.send("STOP,30,20,4,0")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 YES（对中阶段不看颜色）",
+          rsp and rsp[0][2] == ["20", "YES"], str(rsp[:1]))
+    aim = board.got("AIM")
+    check("AIM 是 OK", aim and aim[0][2] == ["20", "OK"], str(aim[:1]))
+
+
+def test_m4_color_match():
+    print("\n[9] M4 第二段（idx=1）：深蓝圆台 = 目标 → YES")
+    ctrl, board = _frustum_ctrl("darkblue")
+    ctrl.mode = "judge"
+    board.send("STOP,31,21,4,1")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 YES", rsp and rsp[0][2] == ["21", "YES"], str(rsp[:1]))
+    aim = board.got("AIM")
+    check("AIM 是 OK", aim and aim[0][2] == ["21", "OK"], str(aim[:1]))
+
+
+def test_m4_color_miss():
+    print("\n[10] M4 第二段：黄圆台 ≠ 目标(深蓝) → NO，且静止（不发 ARM/AIM）")
+    ctrl, board = _frustum_ctrl("yellow")
+    ctrl.mode = "servo"
+    board.send("STOP,32,22,4,1")
+    run(ctrl, board, 0.8)
+
+    rsp = board.got("RSP")
+    check("RSP 是 NO", rsp and rsp[0][2] == ["22", "NO"], str(rsp[:1]))
+    check("没有 AIM", not board.got("AIM"), str(board.got("AIM")))
+    check("没有 ARM（保持静止）", not board.got("ARM"), str(board.got("ARM")))
+
+
+def test_m4_no_frustum():
+    print("\n[11] M4：画面里没有圆台 → NO")
+    ctrl, board = _frustum_ctrl("red")
+    ctrl.mode = "judge"
+    # 识别器只返回球，没有圆台
+    ctrl.detect = lambda f: {"items": [], "bucket": None}
+    board.send("STOP,33,23,4,0")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 NO", rsp and rsp[0][2] == ["23", "NO"], str(rsp[:1]))
+    check("没有 AIM", not board.got("AIM"), str(board.got("AIM")))
+
+
 def main():
     print("=" * 60)
     print(" 与电控协议的对接验收（模拟板子跑真实代码路径）")
@@ -398,6 +465,10 @@ def main():
     test_zone_stop()
     test_zone_not_found()
     test_zone_center()
+    test_m4_align()
+    test_m4_color_match()
+    test_m4_color_miss()
+    test_m4_no_frustum()
     for b in _BOARDS:
         b.stop()
     print("\n" + "=" * 60)

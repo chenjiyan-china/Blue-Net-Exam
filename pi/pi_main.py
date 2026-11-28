@@ -226,8 +226,13 @@ class PiController:
         if station == 5:
             self.on_zone_stop(request_id)
             return
+        if station == 4:
+            # M4 转盘会转，分两段：idx=0 先对中最新的圆台（不判色）
+            #                      idx=1 转盘停了再判颜色
+            self.on_m4_stop(request_id, phase=obj_index)
+            return
 
-        kind = "frustum" if station == 4 else "ball"
+        kind = "ball"
         want = self.task_colors.get(kind) or self.target_word
 
         matched = self._match(kind, want, station)
@@ -249,6 +254,76 @@ class PiController:
             # judge 模式：不做对中，直接告诉板子"可以夹"
             self.link.send_aim(request_id, True)
             self.state = "WAIT_DONE"
+
+    # ---------------- M4 转盘（两段式）----------------
+    def _nearest_frustum(self, frame):
+        """画面里最近（面积最大）的那个圆台，不判颜色"""
+        try:
+            sc = self._detect_scene(frame, want="frustum")
+        except Exception as e:
+            self.log("圆台识别异常: %s" % e)
+            return None
+        items = [it for it in sc.get("items") or [] if it["kind"] == "frustum"]
+        if not items:
+            return None
+        return max(items, key=lambda t: t["area"])
+
+    def on_m4_stop(self, request_id, phase=0):
+        """M4：转盘上"最近的那个圆台"
+
+        phase = 0  刚到点位：**只对中，不判颜色**
+        phase = 1  转盘停稳：**只判颜色**（对就回 YES，板子去抓；不对回 NO）
+        """
+        want = self.task_colors.get("frustum") or self.target_word
+
+        # 先确认画面里有圆台
+        found = None
+        for frame in self._frames(max(self.frames, 2)):
+            found = self._nearest_frustum(frame)
+            if found:
+                break
+        if not found:
+            self.log("M4 阶段 %d：画面里没看到圆台 -> NO" % phase)
+            self.link.send_judge(request_id, False)
+            self.state = "WAIT_STOP"
+            return
+
+        if phase == 0:
+            # ---- 第一段：只对中 ----
+            self.log("M4 对中：最近圆台 (%d,%d) 面积 %d（不看颜色）"
+                     % (found["cx"], found["cy"], found["area"]))
+            self.link.send_judge(request_id, True)
+            if self.mode == "servo":
+                ok = self.visual_center(finder=self._finder_frustum)
+            else:
+                ok = True
+            self.link.send_aim(request_id, ok)
+            self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+            return
+
+        # ---- 第二段：只判颜色 ----
+        matched = self._match("frustum", want, 4)
+        self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
+                 % (found["color"], want or "?", "YES" if matched else "NO"))
+        self.link.send_judge(request_id, matched)
+
+        if not matched:
+            self.log("颜色不对：保持静止，等转盘下一个")
+            self.state = "WAIT_STOP"
+            return
+
+        if self.mode == "servo":
+            ok = self.visual_center(finder=self._finder_frustum)
+            self.link.send_aim(request_id, ok)
+            self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+        else:
+            self.link.send_aim(request_id, True)
+            self.state = "WAIT_DONE"
+
+    def _finder_frustum(self, frame):
+        """给对中循环用：返回最近圆台的中心"""
+        it = self._nearest_frustum(frame)
+        return (it["cx"], it["cy"]) if it else None
 
     def _match(self, kind, want, station=0):
         """拍几帧投票：眼前这个东西是不是目标色"""
