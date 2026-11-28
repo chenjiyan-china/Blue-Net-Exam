@@ -10,6 +10,7 @@
 """
 import os
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +22,7 @@ from serial_link import SerialLink, make_fake_pair, checksum, QR_HEAD  # noqa: E
 from pi_main import PiController                                      # noqa: E402
 
 PASS = FAIL = 0
+_BOARDS = []
 
 
 def check(name, cond, extra=""):
@@ -63,6 +65,29 @@ class MiniBoard:
         self.bin = []         # [(type, seq, payload)]
         self.seq = 0
         self.acks = []
+        self._stop = threading.Event()
+        self._thread = None
+
+    # ---- 后台线程：像真板子一样，收到就 ACK、收到 ARM 就回 DONE ----
+    def start(self):
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=1.0)
+
+    def _loop(self):
+        import time as _t
+        while not self._stop.is_set():
+            n0 = len(self.got("ARM"))
+            self.pump()
+            if len(self.got("ARM")) > n0:      # 转完了
+                self.seq += 1
+                self.tr.write(build_ascii("DONE,%d,OK" % self.seq))
+            _t.sleep(0.002)
 
     def send(self, body):
         """发一条 ASCII，body 形如 "STOP,11,7,3,1" """
@@ -148,14 +173,15 @@ def make_ctrl(color="red", cx=320, mode="judge"):
     ctrl.mode = mode
     ctrl.frames = 1
     ctrl.verbose = False
-    return ctrl, MiniBoard(b)
+    board = MiniBoard(b).start()
+    _BOARDS.append(board)
+    return ctrl, board
 
 
 def run(ctrl, board, seconds=0.6):
     t = time.time()
     while time.time() - t < seconds:
         ctrl.step()
-        board.pump()
         time.sleep(0.005)
 
 
@@ -204,17 +230,6 @@ def test_arm_fields():
     ctrl.tol_px = 20
     ctrl.fine_ms = 120
     ctrl.align_steps = 3
-    # 板子收到 ARM 就回 DONE（模拟转完）
-    orig_pump = board.pump
-
-    def pump_and_done():
-        n0 = len(board.got("ARM"))
-        orig_pump()
-        if len(board.got("ARM")) > n0:
-            board.seq += 1
-            board.tr.write(build_ascii("DONE,%d,OK" % board.seq))
-    board.pump = pump_and_done
-
     board.send("STOP,15,10,3,1")
     run(ctrl, board, 1.2)
 
@@ -263,6 +278,115 @@ def test_binary_qr():
         check("安置区颜色（3=黑）", ctrl.palette[-1] == "black", str(ctrl.palette))
 
 
+
+def _fake_zone_module(ring_id=3, cx=320, has_ball=True, exists=True):
+    """造一个假的 pi_vision.zone"""
+    import types
+
+    z = types.SimpleNamespace()
+    cfg = types.SimpleNamespace()
+    cfg.ZONE = {"row_tol_px": 20}
+
+    def detect(frame, c):
+        if not exists:
+            return {"zones": []}
+        return {"zones": [{"id": ring_id, "name": "black", "cx": cx,
+                           "cy": 240, "r": 50, "has_ball": has_ball,
+                           "conf": 85}]}
+
+    def pick(res, want):
+        for zz in res.get("zones", []):
+            if zz["id"] == want:
+                return zz
+        return None
+
+    z.detect = detect
+    z.pick = pick
+    return z, cfg
+
+
+def test_zone_stop():
+    print("\n[5] 任务点 5（安置区）：找到 C 号环 → RSP YES + AIM OK")
+    ctrl, board = make_ctrl("red")
+    ctrl.zone_code = 3
+    ctrl.mode = "judge"
+    ctrl._zone_module = lambda: _fake_zone_module(ring_id=3)
+    ctrl._frames = lambda n: [FakeFrame() for _ in range(n)]
+    board.send("STOP,20,12,5,0")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 YES", rsp and rsp[0][2] == ["12", "YES"], str(rsp[:1]))
+    aim = board.got("AIM")
+    check("AIM 是 OK", aim and aim[0][2] == ["12", "OK"], str(aim[:1]))
+
+
+def test_zone_not_found():
+    print("\n[6] 安置区没有 C 号环 → RSP NO，不发 AIM")
+    ctrl, board = make_ctrl("red")
+    ctrl.zone_code = 2
+    ctrl.mode = "judge"
+    ctrl._zone_module = lambda: _fake_zone_module(ring_id=3)   # 只有 3 号
+    ctrl._frames = lambda n: [FakeFrame() for _ in range(n)]
+    board.send("STOP,21,13,5,0")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 NO", rsp and rsp[0][2] == ["13", "NO"], str(rsp[:1]))
+    check("没有 AIM", not board.got("AIM"), str(board.got("AIM")))
+
+
+def test_zone_center():
+    print("\n[7] 安置区 servo 模式：环偏右 → 发 ARM，对中后 AIM OK")
+    ctrl, board = make_ctrl("red")
+    ctrl.zone_code = 1
+    ctrl.mode = "servo"
+    ctrl.ms_per_px = 1.2
+    ctrl.tol_px = 20
+    ctrl.fine_ms = 120
+    ctrl.align_steps = 6
+    ctrl._frames = lambda n: [FakeFrame() for _ in range(n)]
+
+    # 假环会跟着收到的 ARM 移动（速度为正 = 往右转 = 目标向左移）
+    def cx_now():
+        moved = 0.0
+        for _ty, _sq, f in board.got("ARM"):
+            try:
+                speed, ms = int(f[1]), int(f[2])
+            except (IndexError, ValueError):
+                continue
+            moved += ms * (1 if speed > 0 else -1) / ctrl.ms_per_px
+        return 620 - moved
+
+    import types
+    z = types.SimpleNamespace()
+    cfg = types.SimpleNamespace()
+    cfg.ZONE = {"row_tol_px": 20}
+
+    def detect(frame, c):
+        return {"zones": [{"id": 1, "name": "red", "cx": int(cx_now()),
+                           "cy": 240, "r": 50, "has_ball": True,
+                           "conf": 85}]}
+
+    def pick(res, want):
+        for zz in res.get("zones", []):
+            if zz["id"] == want:
+                return zz
+        return None
+
+    z.detect = detect
+    z.pick = pick
+    ctrl._zone_module = lambda: (z, cfg)
+
+    board.send("STOP,22,14,5,0")
+    run(ctrl, board, 1.0)
+
+    arms = board.got("ARM")
+    check("发过 ARM", len(arms) >= 1, "%d 条" % len(arms))
+    aim = board.got("AIM")
+    check("AIM 是 OK", aim and aim[0][2] == ["14", "OK"], str(aim[:1]))
+
+
 def main():
     print("=" * 60)
     print(" 与电控协议的对接验收（模拟板子跑真实代码路径）")
@@ -271,6 +395,11 @@ def main():
     test_stop_no()
     test_arm_fields()
     test_binary_qr()
+    test_zone_stop()
+    test_zone_not_found()
+    test_zone_center()
+    for b in _BOARDS:
+        b.stop()
     print("\n" + "=" * 60)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 60)

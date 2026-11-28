@@ -107,6 +107,7 @@ class PiController:
         # 本任务只负责 2/3：小球进排爆桶；圆台放安置区由任务4负责
         self.phase = "ball"                     # 当前阶段：ball / frustum
         self.task_colors = {}                   # {"ball": A, "frustum": B}
+        self.zone_code = 0                      # C：安置区编号 1/2/3
         try:
             from colors import to_word
             self.target_word = to_word(target[0], "") or ""
@@ -256,6 +257,11 @@ class PiController:
             AIM FAIL → 是目标但没对中（可以按兜底策略处理）
         """
         self.state = "DETECT"
+        # 任务点：3=小球 4=圆台 5=安置区
+        if station == 5:
+            self.on_zone_stop(request_id)
+            return
+
         kind = "frustum" if station == 4 else "ball"
         want = self.task_colors.get(kind) or self.target_word
 
@@ -305,11 +311,25 @@ class PiController:
         return ok
 
     # ---------------- 视觉对中（舵机开环补偿）----------------
-    def visual_center(self, kind, want):
+    def _finder_kind(self, kind, want):
+        """默认的找人方式：按类型找，取最大（最近）的那个"""
+        def find(frame):
+            sc = self._detect_scene(frame, want=kind)
+            items = [it for it in sc.get("items") or [] if it["kind"] == kind]
+            if not items:
+                return None
+            near = max(items, key=lambda t: t["area"])
+            return near["cx"], near["cy"]
+        return find
+
+    def visual_center(self, kind=None, want=None, finder=None):
         """把目标转到画面正中：粗转一次 → 反复"看一眼、转一点"直到居中
 
+        finder(frame) 返回 (cx, cy) 或 None；不传就按 kind/want 找。
         返回 True = 已居中；False = 没收敛（超步数 / 丢目标 / 板子没回应）
         """
+        finder = finder or self._finder_kind(kind, want)
+
         if self.coarse_ms:
             self.log("粗转 %d ms（先转个大半，剩下靠微调）" % self.coarse_ms)
             ok, _ = self.link.send_arm("Y", self.arm_speed * self.arm_sign,
@@ -323,14 +343,13 @@ class PiController:
             if frame is None:
                 self.log("对中：取不到画面")
                 return False
-            sc = self._detect_scene(frame, want=kind)
-            items = [it for it in sc.get("items") or [] if it["kind"] == kind]
-            if not items:
+            pos = finder(frame)
+            if pos is None:
                 self.log("对中：画面里看不到目标了")
                 return False
-            near = max(items, key=lambda t: t["area"])
+            cx = pos[0]
             width = frame.shape[1]
-            dx = near["cx"] - width / 2.0
+            dx = cx - width / 2.0
 
             if abs(dx) <= self.tol_px:
                 self.log("对中完成：偏差 %.0f px（第 %d 步）" % (dx, step - 1))
@@ -338,6 +357,9 @@ class PiController:
 
             ms = int(round(abs(dx) * self.ms_per_px))
             ms = max(25, min(ms, self.fine_ms))
+            # 方向约定：目标在画面右侧(dx>0) -> 正速度（右转）
+            #           目标在画面左侧(dx<0) -> 负速度（左转）
+            # 板子 ArmYawLeftSpeed = -50，和这里一致；接线反了用 --arm-sign -1
             sign = 1 if dx > 0 else -1
             self.log("对中第 %d 步：偏差 %+.0f px -> 转 %d ms"
                      % (step, dx, ms))
@@ -350,6 +372,103 @@ class PiController:
 
         self.log("对中：%d 步还没收敛，放弃" % self.align_steps)
         return False
+
+    # ---------------- 安置区（任务点 5，模块归队友）----------------
+    def _zone_module(self):
+        """找到队友的 pi_vision.zone + config"""
+        import importlib
+        import os
+        import sys
+
+        def try_import():
+            try:
+                z = importlib.import_module("pi_vision.zone")
+                c = importlib.import_module("pi_vision.config")
+                return z, c
+            except Exception:
+                return None
+
+        mod = try_import()
+        if mod is not None:
+            return mod
+        for p in self.qr_paths:
+            p = os.path.expanduser(p)
+            if os.path.isdir(p) and p not in sys.path:
+                sys.path.insert(0, p)
+                mod = try_import()
+                if mod is not None:
+                    return mod
+        return None
+
+    def _frames(self, n):
+        """连着取 n 帧"""
+        out = []
+        for _ in range(max(int(n), 1)):
+            f = self._grab()
+            if f is not None:
+                out.append(f)
+        return out
+
+    def _zone_ring(self, zone_mod, cfg, want_id, frame):
+        """一帧里找 C 对应的那个环"""
+        try:
+            res = zone_mod.detect(frame, cfg)
+        except Exception as e:
+            self.log("安置区识别异常: %s" % e)
+            return None
+        return zone_mod.pick(res, want_id)
+
+    def on_zone_stop(self, request_id):
+        """任务点 5（安置区）：找 C 号环 → 对中它 → RSP YES + AIM OK
+
+        环里那颗小球由板子 M5 自己拱开（它本来就有清障动作），
+        所以这里只要"把哪只环告诉它" —— 通过对中实现，不需要坐标标定。
+        """
+        mod = self._zone_module()
+        if mod is None:
+            self.log("⚠ 找不到队友的安置区模块 pi_vision.zone"
+                     "（--qr-path 指到 ~/projects/qr_zone）")
+            self.link.send_judge(request_id, False)
+            return
+        zone_mod, cfg_mod = mod
+        cfg = {"ZONE": getattr(cfg_mod, "ZONE", {})}
+
+        want_id = self.zone_code or 0
+        if not want_id:
+            self.log("还没拿到安置区编号 C（先完成扫码）")
+            self.link.send_judge(request_id, False)
+            return
+
+        zone = None
+        for frame in self._frames(max(self.frames, 2)):
+            zone = self._zone_ring(zone_mod, cfg, want_id, frame)
+            if zone:
+                break
+        if not zone:
+            self.log("安置区里没找到 %d 号环" % want_id)
+            self.link.send_judge(request_id, False)
+            self.state = "WAIT_STOP"
+            return
+
+        self.log("安置区 %d 号环 (%d,%d) r=%d %s"
+                 % (want_id, zone["cx"], zone["cy"], zone["r"],
+                    "环里有球" if zone.get("has_ball") else "空环"))
+        self.link.send_judge(request_id, True)
+
+        if self.mode != "servo":
+            self.link.send_aim(request_id, True)
+            self.state = "WAIT_DONE"
+            return
+
+        def find(f):
+            z = self._zone_ring(zone_mod, cfg, want_id, f)
+            return (z["cx"], z["cy"]) if z else None
+
+        aimed = self.visual_center(finder=find)
+        if not aimed:
+            self.log("⚠ 安置区对中没收敛（仍回 AIM FAIL）")
+        self.link.send_aim(request_id, aimed)
+        self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
 
     def _as_int(self, value, default=0):
         try:
@@ -475,6 +594,7 @@ class PiController:
 
         self.task_colors = {"ball": ball, "frustum": frustum}
         self.palette = [ball, frustum, zone]
+        self.zone_code = c
         self.target_word = ball
         self.log("扫码结果：排爆物=%d(%s) 救援目标=%d(%s) 安置区=%d(%s)"
                  % (a, ball, b, frustum, c, zone))

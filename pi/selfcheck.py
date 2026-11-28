@@ -90,6 +90,13 @@ def main():
         line("pi_vision.qr (扫码)", mod is not None,
              "有 Reader/decode" if mod is not None else
              "没找到（--qr-path 指到 ~/projects/qr_zone）")
+        try:
+            zmod = importlib.import_module("pi_vision.zone")
+        except Exception:
+            zmod = None
+        line("pi_vision.zone (安置区)", zmod is not None,
+             "有 detect/pick" if zmod is not None else
+             "没找到（--qr-path 指到 ~/projects/qr_zone）")
     except Exception as e:
         line("pi_vision.qr", False, str(e))
 
