@@ -1,5 +1,10 @@
 # 文件清单与清理计划
 
+> ⚠️ **2026-11-28 补记**：清理时 pi/qr/ 被删过一次，导致扫码那一路直接报
+> ModuleNotFoundError: No module named 'qr'。已恢复。
+> **pi/qr/ 是 pi_main 扫码要用的（必留）**，除非改成让队友的程序独占串口。
+> 同理不要删：pi/colors.py（颜色表）、pi/serial_link.py（协议）。
+
 > 上车跑之前，把目录收干净：**只留运行时必需的**。
 > 现在先标记，调试全部完成后再统一删（用 `pi/cleanup_dev.py`）。
 

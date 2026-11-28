@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""对接验收：模拟一块**按 TaskLink.c 行为**的板子，跟我们的 Pi 对话
+
+板和 Pi 都跑真实代码路径（poll / ACK / 重传 / on_message），
+只是板子这边用**电控文档里的原样字节**发请求，
+再用**电控的解析规则**检查我们的回包。
+
+跑法（在派上）：  python3 test_interop.py
+"""
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PI = os.path.abspath(os.path.join(HERE, "..", "pi"))
+sys.path.insert(0, PI)
+sys.path.insert(0, HERE)
+
+from serial_link import SerialLink, make_fake_pair, checksum, QR_HEAD  # noqa: E402
+from pi_main import PiController                                      # noqa: E402
+
+PASS = FAIL = 0
+
+
+def check(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print("  [PASS] %s %s" % (name, extra))
+    else:
+        FAIL += 1
+        print("  [FAIL] %s %s" % (name, extra))
+
+
+def crc8(b):
+    c = 0
+    for x in b:
+        c ^= x
+        for _ in range(8):
+            c = ((c << 1) ^ 0x07) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+    return c
+
+
+def build_ascii(body):
+    """直接用 body 造帧：$body*CC\\r\\n（body 里已经含类型和帧序号）"""
+    return ("$%s*%02X\r\n" % (body, checksum(body.encode()))).encode()
+
+
+def build_bin(ttype, seq, payload=b""):
+    body = bytes([ttype, seq, len(payload)]) + payload
+    return QR_HEAD + body + bytes([crc8(body)])
+
+
+class MiniBoard:
+    """按 TaskLink.c 的行为模拟板子：收到的业务帧就 ACK"""
+
+    def __init__(self, transport, verbose=False):
+        self.tr = transport
+        self.verbose = verbose
+        self.buf = bytearray()
+        self.rx = []          # [(type, seq, fields)]
+        self.bin = []         # [(type, seq, payload)]
+        self.seq = 0
+        self.acks = []
+
+    def send(self, body):
+        """发一条 ASCII，body 形如 "STOP,11,7,3,1" """
+        self.tr.write(build_ascii(body))
+
+    def send_bin(self, ttype, seq, payload=b""):
+        self.tr.write(build_bin(ttype, seq, payload))
+
+    def _ack(self, seq):
+        self.seq += 1
+        self.tr.write(build_ascii("ACK,%d,%d" % (self.seq, seq)))
+        self.acks.append(seq)
+
+    def pump(self):
+        data = self.tr.read()
+        if not data:
+            return
+        self.buf += data
+        while self.buf:
+            if self.buf.startswith(QR_HEAD):
+                if len(self.buf) < 5:
+                    return
+                ln = self.buf[4]
+                if len(self.buf) < 6 + ln:
+                    return
+                f = bytes(self.buf[:6 + ln])
+                del self.buf[:6 + ln]
+                if crc8(f[2:5 + ln]) != f[5 + ln]:
+                    continue
+                self.bin.append((f[2], f[3], f[5:5 + ln]))
+                continue
+            if self.buf[0:1] == b"$":
+                i = self.buf.find(b"\n")
+                if i < 0:
+                    return
+                line = bytes(self.buf[:i + 1]).decode("ascii", "replace")
+                del self.buf[:i + 1]
+                s = line.strip()
+                star = s.rfind("*")
+                if not s.startswith("$") or star < 0:
+                    continue
+                body = s[1:star]
+                try:
+                    want = int(s[star + 1:], 16)
+                except ValueError:
+                    continue
+                if checksum(body.encode()) != want:
+                    continue
+                parts = body.split(",")
+                flds = parts[2:]
+                ty = parts[0]
+                seq = int(parts[1])
+                self.rx.append((ty, seq, flds))
+                if ty not in ("ACK", "NAK", "HB"):
+                    self._ack(seq)          # 板子行为：业务帧立刻 ACK
+                continue
+            del self.buf[0]
+
+    def got(self, mtype):
+        return [r for r in self.rx if r[0] == mtype]
+
+
+# ---------------- 假相机 / 假识别 ----------------
+class FakeFrame:
+    def __init__(self, w=640, h=480):
+        self.shape = (h, w, 3)
+
+
+class FakeCam:
+    def grab(self):
+        return FakeFrame()
+
+
+def make_ctrl(color="red", cx=320, mode="judge"):
+    a, b = make_fake_pair()
+    pi = SerialLink(a, ack_timeout=0.15)
+    ctrl = PiController(pi, FakeCam(), lambda f: {
+        "items": [{"color": color, "kind": "ball", "shape": "B",
+                   "cx": cx, "cy": 240, "r": 40, "area": 5000, "conf": 3}],
+        "bucket": None})
+    ctrl.task_colors = {"ball": "red", "frustum": "darkblue"}
+    ctrl.target_word = "red"
+    ctrl.mode = mode
+    ctrl.frames = 1
+    ctrl.verbose = False
+    return ctrl, MiniBoard(b)
+
+
+def run(ctrl, board, seconds=0.6):
+    t = time.time()
+    while time.time() - t < seconds:
+        ctrl.step()
+        board.pump()
+        time.sleep(0.005)
+
+
+# ---------------- 用例 ----------------
+def test_stop_yes():
+    print("\n[1] 电控原样发 $STOP,11,7,3,1*2D（红球=目标）")
+    ctrl, board = make_ctrl("red")
+    board.send("STOP,11,7,3,1")
+    run(ctrl, board)
+
+    # 板子的帧序号是 11，Pi 应该回 ACK 且第一个字段就是 11
+    pi_acks = [r for r in board.rx if r[0] == "ACK" and r[2] == ["11"]]
+    check("Pi 回了 ACK(11)", len(pi_acks) >= 1,
+          str([r for r in board.rx if r[0] == "ACK"]))
+    rsp = board.got("RSP")
+    check("收到 RSP", len(rsp) >= 1, str(rsp[:1]))
+    if rsp:
+        _t, _s, f = rsp[0]
+        check("RSP 4 个字段", len(f) == 2, str(f))
+        check("请求号回填 7", f[0] == "7", str(f))
+        check("结果 YES", f[1] == "YES", str(f))
+    aim = board.got("AIM")
+    check("收到 AIM", len(aim) >= 1, str(aim[:1]))
+    if aim:
+        check("AIM 4 个字段", len(aim[0][2]) == 2, str(aim[0][2]))
+        check("AIM 请求号 7 / OK", aim[0][2] == ["7", "OK"], str(aim[0][2]))
+
+
+def test_stop_no():
+    print("\n[2] 眼前是蓝球（目标红）→ RSP NO，无 AIM、无 ARM")
+    ctrl, board = make_ctrl("blue")
+    board.send("STOP,14,9,3,2")
+    run(ctrl, board)
+
+    rsp = board.got("RSP")
+    check("RSP 是 NO", rsp and rsp[0][2] == ["9", "NO"], str(rsp[:1]))
+    check("没有 AIM", not board.got("AIM"), str(board.got("AIM")))
+    check("没有 ARM", not board.got("ARM"), str(board.got("ARM")))
+
+
+def test_arm_fields():
+    print("\n[3] servo 模式：目标偏右 300px → ARM 必须是 5 字段")
+    ctrl, board = make_ctrl("red", cx=620)
+    ctrl.mode = "servo"
+    ctrl.ms_per_px = 1.2
+    ctrl.tol_px = 20
+    ctrl.fine_ms = 120
+    ctrl.align_steps = 3
+    # 板子收到 ARM 就回 DONE（模拟转完）
+    orig_pump = board.pump
+
+    def pump_and_done():
+        n0 = len(board.got("ARM"))
+        orig_pump()
+        if len(board.got("ARM")) > n0:
+            board.seq += 1
+            board.tr.write(build_ascii("DONE,%d,OK" % board.seq))
+    board.pump = pump_and_done
+
+    board.send("STOP,15,10,3,1")
+    run(ctrl, board, 1.2)
+
+    arms = board.got("ARM")
+    check("发过 ARM", len(arms) >= 1, "%d 条" % len(arms))
+    if arms:
+        f = arms[0][2]
+        check("ARM 5 个字段", len(f) == 3, str(f))
+        check("轴 Y", f[0] == "Y", str(f))
+        check("速度带符号且非零", f[1].lstrip("-").isdigit() and int(f[1]) != 0, str(f))
+        check("时长 <= fine_ms", int(f[2]) <= ctrl.fine_ms, str(f[2]))
+        check("方向为正（目标在右）", int(f[1]) > 0, str(f[1]))
+
+
+def test_binary_qr():
+    print("\n[4] 电控原样发扫码请求（二进制）→ 我们回 T_QR")
+    import qr.scan as qs
+    old = qs.take_one
+    qs.take_one = lambda **kw: ("1+5+2", {"stage": "test", "ms": 0})
+    try:
+        ctrl, board = make_ctrl("red")
+        board.send_bin(0x20, 1, bytes([0x01, 1, 0]))     # S_AT_TASK
+        board.send_bin(0x20, 2, bytes([0x03, 0, 0]))     # S_SCAN
+        run(ctrl, board, 0.5)
+        bins = [x for x in board.bin if x[0] == 0x06]
+        check("收到 T_QR(0x06)", len(bins) >= 1, "%d 帧" % len(bins))
+        if bins:
+            check("载荷 4 字节", len(bins[0][2]) == 4, str(list(bins[0][2])))
+            check("a/b/c/conf = 1/5/2/100",
+                  list(bins[0][2]) == [1, 5, 2, 100], str(list(bins[0][2])))
+        check("颜色表已更新", ctrl.task_colors.get("ball") == "blue",
+              str(ctrl.task_colors))
+    finally:
+        qs.take_one = old
+
+
+def main():
+    print("=" * 60)
+    print(" 与电控协议的对接验收（模拟板子跑真实代码路径）")
+    print("=" * 60)
+    test_stop_yes()
+    test_stop_no()
+    test_arm_fields()
+    test_binary_qr()
+    print("\n" + "=" * 60)
+    print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
+    print("=" * 60)
+    return 0 if FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

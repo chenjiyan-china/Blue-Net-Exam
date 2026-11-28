@@ -92,6 +92,11 @@ class PiController:
                  verbose=True, lease=None, palette=None,
                  ):
         self.link = link
+        # 二进制那一路（扫码）挂到链路层：不管怎么启动，扫码回调都在
+        try:
+            self.link.on_state = self._on_qr_state
+        except Exception:
+            pass
         self.camera = camera
         self.lease = lease
         self.detect = detect or vision_detect
