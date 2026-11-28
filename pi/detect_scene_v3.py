@@ -50,11 +50,36 @@ TAPER_FRUSTUM_MIN = 1.11      # ≥ 这个值 = 上宽下窄 -> 也是圆台（�
 TAPER_HARD_MIN = 0.50         # 超出这个范围就是畸形块（多半是桌面/阴影）
 TAPER_HARD_MAX = 2.00
 
+# 怎么调（按现象查表）
+# -------------------
+#   现象                              改哪个
+#   --------------------------------  ------------------------------------
+#   目标老是漏                        GATE_AREA_FRAC_MIN 调小 /
+#                                     GATE_FILL_MIN 调小
+#   桌面/墙被当成目标                  GATE_AREA_FRAC_MAX 调小
+#   碎块、电缆被当成目标               GATE_FILL_MIN 调大
+#   圆柱（球）被当成圆台               TAPER_FRUSTUM_MAX/​MIN 往 1.0 收
+#   圆台被当成球                       TAPER_FRUSTUM_MAX 调大（更严）
+#   夹爪被当成目标                     IGNORE_BOTTOM_FRAC 调小（忽略更多）
+#
+# 锥度 = w20 / w80（目标上 20% 处宽度 ÷ 下 80% 处宽度）
+#   圆台（底大口小） 0.6~0.9      球 0.95~1.05      倒着放的圆台 > 1.1
+
 # 画面最下面这条带子不算目标（机械臂夹爪常年在这里）
 IGNORE_BOTTOM_FRAC = 0.90
 
 
 def build_mask(hsv, ranges):
+    """把若干 HSV 区间合成一张二值掩膜，并且先开运算去噪、再闭运算补洞。
+    
+    参数
+    ----
+    hsv    : cv2.cvtColor(frame, COLOR_BGR2HSV) 的结果
+    ranges : [((H,S,V)下限, (H,S,V)上限), ...]，多个区间会取并集
+    
+    返回
+    ----
+    0/255 的单通道掩膜（和 hsv 同尺寸）"""
     m = None
     for lo, hi in ranges:
         t = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
@@ -84,12 +109,38 @@ def find_platform(hsv):
 
 
 def row_width(blob, y, x0, x1):
+    """量某一行的白色像素宽度（用来算锥度）。
+    
+    参数
+    ----
+    blob : 单目标的二值掩膜（前景 255）
+    y    : 要量的那一行
+    x0,x1: 只在这个横向范围内找
+    
+    返回
+    ----
+    这一行最左到最右的像素数；整行都是 0 则返回 0"""
     r = blob[y, x0:x1 + 1]
     c = np.where(r > 0)[0]
     return int(c.max() - c.min() + 1) if len(c) else 0
 
 
 def features(mask, c):
+    """把一条轮廓换算成"形状特征"，后面判球/圆台就靠它。
+    
+    返回的 dict 字段
+    ----------------
+    x,y,w,h   外接矩形（左上角 + 宽高）
+    cx,cy     矩形中心（像素）
+    area      轮廓面积
+    asp       长宽比 w/h
+    fill      填充率 area/(w*h)：实心约 0.7~0.8，空心/碎片更低
+    w20/w50/w80  目标高度 20%/50%/80% 处的宽度
+    bulge     中间鼓不鼓 = w50 / ((w20+w80)/2)，球 >1.1
+    taper     锥度 = w20/w80；圆台明显偏离 1，球接近 1
+    solidity  面积/凸包面积，越接近 1 越"实心"
+    
+    返回 None 表示这条轮廓量不出有效的 w20/w80（太小或全空）。"""
     x, y, w, h = cv2.boundingRect(c)
     area = cv2.contourArea(c)
     hull = cv2.convexHull(c)
@@ -109,6 +160,10 @@ def features(mask, c):
 
 
 def plausible(d, img_area, color):
+    """第一道闸门：这东西"像不像一个物体"（还不管它是什么颜色）。
+    
+    挡掉的典型东西：碎块、电缆、整片桌面、超出画面的斑点。
+    返回 (是否通过, 不通过的原因字符串)。"""
     if d["fill"] < GATE_FILL_MIN:
         return False, "fill"
     if not (GATE_ASP_MIN <= d["asp"] <= GATE_ASP_MAX):
@@ -335,6 +390,9 @@ def detect_frame(img, use_platform=False, want="frustum", ignore_bottom=None,
 
 
 def process(path, outdir, use_platform):
+    """文件模式：读一张图 → 识别圆台 → 把标注图写到 outdir。
+    
+    返回识别到的列表（每项是 detect_frame 的 dict）。"""
     img = cv2.imread(path)
     if img is None:
         return []
@@ -530,6 +588,11 @@ def run_live(args):
 
 
 def main():
+    """命令行入口。
+    
+        python detect_scene_v3.py 图片目录/            # 文件模式（只认圆台）
+        python detect_scene_v3.py --live --serve         # 实时模式
+        python detect_scene_v3.py --live --colors D,L,Y  # 实时 + 色板"""
     ap = argparse.ArgumentParser(description="球/圆台识别（文件模式 或 实时模式）")
     ap.add_argument("target", nargs="?", default=None, help="图片目录（文件模式）")
     ap.add_argument("--out", default="out_v3")

@@ -28,9 +28,19 @@ DEFAULT_ALPHA = 0.4      # EMA 系数：越小越平滑（但跟得慢）
 DEFAULT_MIN_HITS = 2     # 连续几帧才显示，调大更稳但更迟钝，调小更快但易闪
 DEFAULT_HOLD = 6         # 丢多少帧后消失，调大丢帧后留更久，调小丢帧后消失更快
 DEFAULT_MAX_DIST = 80    # 同一目标两帧之间的最大位移（px）
+# 三个参数怎么取舍（改这里就能调手感）：
+#
+#   参数        调大之后                 调小之后
+#   ---------   ----------------------   ------------------------
+#   min_hits    更稳，但出现得慢           反应快，但容易闪
+#   hold        丢帧后保留更久             消失更快
+#   alpha       跟得更快、更抖             更平滑、更迟钝
 
 
 class _Track:
+    """一条"轨迹"：记录某个目标最近的状态（位置/尺寸/命中次数）。
+    
+    外部不用直接碰它，Stabilizer 内部管理。"""
     __slots__ = ("key", "cx", "cy", "w", "h", "r", "item", "hits", "misses")
 
     def __init__(self, key, item):
@@ -45,6 +55,9 @@ class _Track:
         self.misses = 0
 
     def update(self, item, alpha):
+        """用新一帧的检测结果更新这条轨迹（指数平滑）。
+        
+        alpha 越小越平滑（跟得慢），越大越跟手（更抖）。"""
         self.cx += alpha * (item["cx"] - self.cx)
         self.cy += alpha * (item["cy"] - self.cy)
         self.w += alpha * ((item.get("w") or item["r"] * 2) - self.w)
@@ -61,10 +74,25 @@ class _Track:
         })
 
     def snapshot(self):
+        """取这条轨迹当前的代表值（给上层画框用）。"""
         return self.item
 
 
 class Stabilizer:
+    """把逐帧的检测结果"稳住"：去抖 + 保持 + 平滑。
+    
+    参数
+    ----
+    alpha     : 平滑系数 0~1（默认 0.4，越小越稳）
+    min_hits  : 连续几帧看到才输出（默认 2，防闪）
+    hold      : 丢帧后保留几帧（默认 6，防抖掉）
+    max_dist  : 同一目标两帧间允许的最大位移（默认 80px）
+    
+    用法::
+    
+        stab = Stabilizer()
+        for frame in camera:
+            stable = stab.update(detect(frame))"""
     def __init__(self, alpha=DEFAULT_ALPHA, min_hits=DEFAULT_MIN_HITS,
                  hold=DEFAULT_HOLD, max_dist=DEFAULT_MAX_DIST):
         self.alpha = alpha
@@ -74,9 +102,13 @@ class Stabilizer:
         self.tracks = []
 
     def reset(self):
+        """清空所有轨迹（画面切换/重新开始识别时用）。"""
         self.tracks = []
 
     def update(self, items):
+        """喂一帧检测结果，返回这一帧"该显示"的稳定列表。
+        
+        内部做三件事：按 (颜色,形状) 分组 → 找最近邻匹配 → 去抖/保持/平滑。"""
         """喂一帧的检测结果，返回稳定后的列表（这一帧该画什么）"""
         used = [False] * len(items)
 

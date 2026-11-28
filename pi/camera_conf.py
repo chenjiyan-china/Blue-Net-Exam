@@ -72,6 +72,8 @@ SETTLE_FRAMES = 40
 #   "none" 正装 / "v" 倒装（上下翻）/ "h" 左右镜像 / "hv" 都翻
 # 也可以在 cameras.json 里写 {"flip": "v"} 覆盖
 FLIP = "v"
+# 为什么默认是 "v"：这台车的相机是**倒装的**，不翻画面上下颠倒。
+# 换成正装相机就改成 "none"；也可以用 cameras.json 里的 "flip" 覆盖。
 
 
 def flip_frame(frame, flip=None):
@@ -103,6 +105,7 @@ def flip_code():
 
 # ---------------------------------------------------------------- 设备发现
 def _read(path):
+    """读一个小文本文件（sysfs 用），失败返回空串。"""
     try:
         with open(path) as f:
             return f.read().strip()
@@ -137,6 +140,7 @@ def scan(include_all=False):
 
 
 def load_conf():
+    """读 cameras.json（角色 → 设备/端口）。文件不存在或坏了返回空 dict。"""
     try:
         with open(CONF_PATH) as f:
             return json.load(f)
@@ -145,6 +149,7 @@ def load_conf():
 
 
 def save_conf(conf):
+    """写 cameras.json，返回文件路径。"""
     with open(CONF_PATH, "w") as f:
         json.dump(conf, f, indent=2)
     return CONF_PATH
@@ -224,6 +229,12 @@ def role_hint(role):
 
 
 def bind_port(role, port):
+    """把某个角色绑到指定的 USB 口（写进 cameras.json）。
+    
+    参数
+    ----
+    role : "color" 或 "qr"
+    port : USB 口路径，如 "1-1.3"（cam_devices.py --map 会自动取）"""
     conf = load_conf()
     conf[role] = {"port": port}
     return save_conf(conf)
@@ -231,11 +242,13 @@ def bind_port(role, port):
 
 # ---------------------------------------------------------------- 相机参数
 def _clamp(name, val):
+    """把 v4l2 控件值夹到合法范围内（范围见 CTRL_RANGE）。"""
     lo, hi = CTRL_RANGE.get(name, (-10 ** 6, 10 ** 6))
     return max(lo, min(hi, int(val)))
 
 
 def _v4l2(dev, ctrls, quiet=True):
+    """把一组控件值写进相机（调 v4l2-ctl，失败静默）。"""
     if not ctrls:
         return True
     cmd = ["v4l2-ctl", "-d", str(dev), "--set-ctrl=" + ",".join(
@@ -288,6 +301,7 @@ def apply_profile(dev, preset, verbose=False):
 
 
 def print_controls(dev):
+    """打印相机当前的所有 v4l2 控件值（排查曝光/白平衡用）。"""
     try:
         r = subprocess.run(["v4l2-ctl", "-d", str(dev), "--list-ctrls"],
                            capture_output=True, text=True, timeout=5)

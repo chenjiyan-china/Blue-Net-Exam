@@ -2,22 +2,51 @@
 # -*- coding: utf-8 -*-
 """树莓派端主控：串口状态机 + 视觉决策
 
-真机运行:
-    python pi_main.py /dev/ttyUSB0 --lease --cam-role color
-    python pi_main.py /dev/ttyUSB0 --cam-dev /dev/video2
+一句话：**板子负责"走"和"动"，树莓派负责"看"和"判断"**。
+两边通过一根 115200 的串口对话，本文件就是树莓派这一侧的全部逻辑。
 
-仿真运行（不需要硬件）:
-    python pi_main.py --demo
+怎么跑
+======
+    真机：  python pi_main.py /dev/ttyUSB0 --lease
+    仿真：  python pi_main.py --demo        （不需要相机、不需要板子）
 
-启动顺序
---------
-1. 打开串口 → 立刻发 `HELLO`（告诉控制板"我起来了"）
-2. 板子回 ACK 后，才开始接收任务 —— 解决"派开机 20 秒、板子已经跑了"的问题
+四个任务 / 三种工位号
+=====================
+    任务 1  扫码      板子发二进制 T_STATE(S_SCAN) → Pi 回 T_QR(a,b,c,conf)
+    任务 2  排爆球    工位 3：STOP → 判色 → RSP YES/NO → 对中(ARM) → AIM OK
+    任务 3  圆台      工位 4：先 q=0 只对中、停稳后 q=1 再判色
+    任务 4  安置区    工位 5：按二维码第三位 C 找到对应的黑环 → 对中 → AIM OK
 
-一次识别任务（板子发 STOP）
----------------------------
-    拍照 → vision.detect_scene（找球/圆台/排爆桶）
-        → RSP 回"可抓的目标"（最多 3 个）
+    ⚠️ 工位号是**板子代码里的锚点编号**（M3/M4/M5），不是"第几个任务"。
+
+一次"识别"的完整往返（以排爆球为例）
+====================================
+    板 → Pi   $STOP,11,7,3,1*2D     "停稳了，第 1 个球位，眼前这个是不是目标？"
+    Pi → 板   $ACK,50,11*4C          确认收到（链路层自动做的）
+    Pi → 板   $RSP,51,7,YES*01       ① 识别结果：是目标（**还别夹**）
+    Pi → 板   $ARM,52,Y,30,120*30    ② 对中：转一小步
+    板 → Pi   $DONE,53,OK*02         转完了
+    Pi → 板   $AIM,57,7,OK*58        ③ 对中结果：可以夹了
+    板 → Pi   $DONE,13,OK*06         夹取 + 放桶完成
+
+    · RSP = "是不是目标"     AIM = "对没对准"     —— 两个概念分开（v1.6 起）
+    · 不是目标时只回 RSP NO：不发 ARM、不发 AIM，板子去下一个位置
+
+本文件里的结构
+==============
+    CameraStub        占位相机，只有 --demo 用
+    vision_detect     真实识别入口（转调 vision.detect_scene）
+    PiController      核心：串口状态机 + 所有识别/对中决策
+    demo()            用假的板子（sim/stm32_sim.py）跑一遍完整流程
+    load_task()       读任务 1 写出来的 task.json（颜色备份）
+    main()            命令行入口
+
+想改什么去哪找
+==============
+    判颜色 / 阈值      → ball_color.py（小球）、detect_scene_v3.py（圆台）
+    对中收敛参数        → PiController 的 arm_speed / ms_per_px / tol_px
+    串口帧格式          → serial_link.py
+    工位 5（安置区）    → _zone_module() / on_zone_stop()
 """
 import argparse
 import os
@@ -34,12 +63,14 @@ if os.path.isdir(_SIM_DIR) and _SIM_DIR not in sys.path:
 
 # ---------------- 视觉接口 ----------------
 class CameraStub:
+    """占位相机：只有 ``--demo`` 用，返回假帧字符串，避免 demo 依赖真相机。"""
     """占位相机（只有 --demo 用）"""
 
     def __init__(self):
         self.n = 0
 
     def grab(self):
+        """取一帧假画面（demo 用）。"""
         self.n += 1
         return "frame%d" % self.n
 
@@ -52,6 +83,39 @@ def vision_detect(frame, palette=None, want=None):
 
 # ---------------- 主控 ----------------
 class PiController:
+    """主控：把"串口消息"翻译成"拍照 + 判断 + 让机械臂转一下"
+
+    它是整个树莓派程序的大脑，一个实例对应一辆车。所有可调参数都在
+    ``__init__`` 里，含义见下表（改这里就够了，不用翻别处）。
+
+    ===================  ===========================================  ============
+    属性                  含义                                          默认
+    ===================  ===========================================  ============
+    link                 SerialLink 实例（串口收发）                   —
+    camera               取帧对象（真机是租约，demo 是 CameraStub）      —
+    detect               识别函数 frame → scene；默认 vision_detect    —
+    target               兜底目标色/形状（task.json 没读到时用）        ("R","F")
+    task_colors          二维码给的 {"ball": A, "frustum": B}          {}
+    zone_code            二维码第三位 C（安置区 1/2/3）                 0
+    frames               一次 STOP 拍几帧投票                          3
+    qr_paths             队友 pi_vision 的搜索目录                     ~/projects/qr_zone
+    mode                 servo=先对中再回 AIM / judge=只回 YES-NO      "servo"
+    arm_speed            云台转动速度（板子 Servo 单位，-100~100）     30
+    arm_sign             方向修正：接线反了就填 -1                     +1
+    coarse_ms            第一次粗转毫秒（0=不做，交给板子先转）        0
+    fine_ms              单次微调最长毫秒（越小越稳、步数越多）          120
+    ms_per_px            标定值：横向 1 像素 ≈ 转多少毫秒              1.2
+    tol_px               居中容差（±像素以内算对准）                   20
+    align_steps          最多微调几步（防死循环）                      10
+    ===================  ===========================================  ============
+
+    典型用法::
+
+        link = SerialLink(SerialTransport("/dev/ttyUSB0", 115200))
+        ctrl = PiController(link, lease=my_lease)
+        ctrl.run()          # 一直跑，直到 Ctrl+C
+    """
+
     def __init__(self, link, camera=None, detect=None, target=("R", "F"),
                  verbose=True, lease=None, palette=None,
                  ):
@@ -101,6 +165,7 @@ class PiController:
         self.ready = False
 
     def log(self, *a):
+        """打一条带 [Pi] 前缀的日志（verbose=False 时静默）。"""
         if self.verbose:
             print("[Pi]", *a)
 
@@ -120,6 +185,9 @@ class PiController:
 
     # ---------- 单步 ----------
     def step(self, timeout=0.02):
+        """主循环的一拍：收帧 → 交给 on_message 处理 → 短暂休眠。
+        
+        板子发来的每条消息都会在这里被分派；二进制帧走 on_state 回调。"""
         for m in self.link.poll():
             if m.type not in ("ACK", "NAK"):
                 self.link.ack(m.seq)
@@ -128,6 +196,9 @@ class PiController:
         time.sleep(timeout)
 
     def on_message(self, m):
+        """消息分派：PREP 预热相机、STOP 做识别、DONE 记账、HELLO 应答。
+        
+        注意：ACK 已经在链路层自动回过了，这里只管业务。"""
         self.log("收到 %-7s seq=%-3s %s" % (m.type, m.seq, ",".join(m.fields)))
 
         if m.type == "PREP":
@@ -363,10 +434,32 @@ class PiController:
         return find
 
     def visual_center(self, kind=None, want=None, finder=None):
-        """把目标转到画面正中：粗转一次 → 反复"看一眼、转一点"直到居中
+        """把目标转到画面正中（视觉伺服，解决舵机开环漂移）
 
-        finder(frame) 返回 (cx, cy) 或 None；不传就按 kind/want 找。
-        返回 True = 已居中；False = 没收敛（超步数 / 丢目标 / 板子没回应）
+        为什么这么做
+        ------------
+        云台舵机是开环的：按固定时长转过去，每次都会差几度，越转越偏。
+        但画面不会骗人 —— 转一下、看一眼、偏多少再转多少，就能收敛到中心。
+
+        算法
+        ----
+        1. （可选）先粗转 ``coarse_ms``，把目标拉到附近
+        2. 循环最多 ``align_steps`` 次：
+           拍一帧 → finder 给出目标中心 cx → 偏差 dx = cx - 画面中心
+           |dx| ≤ tol_px  → 完成
+           否则转 ``|dx| × ms_per_px`` 毫秒（限制在 25~fine_ms）
+        3. 每发一次 ARM 都等板子回 DONE，再拍下一帧
+
+        参数
+        ----
+        kind, want : 按类型找目标时用（"ball"/"frustum" + 颜色名）
+        finder     : 自定义找目标函数 ``frame -> (cx, cy) or None``，
+                     给了就忽略 kind/want（安置区、圆台都走这条）
+
+        返回
+        ----
+        True  已居中（可以夹）
+        False 没收敛：超步数 / 目标丢了 / 板子没回 ACK
         """
         finder = finder or self._finder_kind(kind, want)
 
@@ -511,6 +604,7 @@ class PiController:
         self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
 
     def _as_int(self, value, default=0):
+        """把串口字段安全转成 int（字段缺失/乱码时返回 default）。"""
         try:
             return int(value)
         except (TypeError, ValueError):
@@ -649,6 +743,11 @@ class PiController:
             self.log("板子到了扫码任务（T_STATE S_AT_TASK, arg=%d）" % arg)
 
     def run(self, duration=None):
+        """主循环：挂扫码回调 → 起心跳 → 握手 → 一直 step()。
+        
+        参数
+        ----
+        duration : 跑多少秒后退出（None = 一直跑，Ctrl+C 停）"""
         t0 = time.time()
         # 二进制那一路（扫码）挂到链路层的回调上
         self.link.on_state = self._on_qr_state
@@ -667,6 +766,9 @@ class PiController:
 
 # ---------------- 演示 ----------------
 def demo():
+    """演示：用 sim/stm32_sim.py 假装一块板子，跑一遍"停车→识别→YES→对中"。
+    
+    不需要相机、不需要串口，用来验证协议和状态机没写错。"""
     try:
         from stm32_sim import McuSim  # type: ignore[import-not-found]
     except ImportError:
@@ -752,6 +854,10 @@ def load_task(path="task.json"):
 
 
 def main():
+    """命令行入口。
+    
+        python pi_main.py /dev/ttyUSB0 --lease       # 真机
+        python pi_main.py --demo                     # 仿真"""
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", default=None)
     ap.add_argument("--target", default="R")

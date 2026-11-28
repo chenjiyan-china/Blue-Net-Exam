@@ -50,6 +50,16 @@ CIRC_MIN = 0.45
 ASP_MIN, ASP_MAX = 0.45, 2.20
 FILL_MIN = 0.45
 
+# 这几个数字分别挡住什么（都是实测调出来的）：
+#
+#   参数           挡掉的东西
+#   ------------   ----------------------------------------------------
+#   MIN_AREA_PX    远处的噪点、反光小点
+#   MAX_AREA_FRAC  整片阴影、黑桌面（大于画面 30% 一律不要）
+#   CIRC_MIN       电线、长条形阴影（圆度 = 4πA/P²，圆是 1）
+#   ASP_MIN/MAX    太扁或太长的东西（长宽比）
+#   FILL_MIN       空心框（轮廓面积 / 外接矩形面积，实心圆约 0.78）
+
 
 def dark_mask(hsv):
     """暗且不彩 → 黑色物体"""
@@ -265,6 +275,10 @@ def run_live(args):
 
 
 def main():
+    """命令行入口。
+    
+        python bucket.py 图片.jpg --save out.jpg   # 单张图
+        python bucket.py --live --serve             # 实时（网页 :8094）"""
     ap = argparse.ArgumentParser(description="排爆桶识别（文件模式 或 实时模式）")
     ap.add_argument("image", nargs="?", default=None, help="单张图片（文件模式）")
     ap.add_argument("--save", default=None)

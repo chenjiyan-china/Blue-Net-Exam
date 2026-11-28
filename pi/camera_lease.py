@@ -67,16 +67,46 @@ class LeaseHandle:
         self._lease = lease
 
     def read(self, timeout=0.5):
+        """读一帧：返回 (True, frame) 或 (False, None)。"""
         return self._lease._read_latest(timeout)
 
     def release(self):
+        """归还句柄（不会立刻关相机，只是标记为「用完」）。"""
         self._lease.touch()
 
 
 class CameraLease:
+    """相机租约：让"取帧"这件事只开一次相机、并且能在空闲时自动关掉。
+    
+    为什么需要
+    ----------
+    两台相机抢 USB 带宽，而且开相机后要丢 ~40 帧等自动曝光/白平衡收敛
+    （约 1.5 秒）。如果每次识别都现开相机，光收敛就吃掉 1.5 秒。
+    
+    所以这里常驻一个后台线程持续取帧（"热流"），识别时直接拿最新一帧；
+    一段时间没人用（``idle_s`` 超过 ``idle_s`` 参数）就自动关掉相机让给别人。
+    
+    参数
+    ----
+    dev        : 相机设备，如 "/dev/video0"
+    profile    : 相机档位名（main/color/qr），决定曝光/白平衡等参数
+    size       : 取流分辨率 (宽, 高)
+    fps        : 目标帧率
+    settle     : 开流后先丢多少帧（默认 40，等收敛）
+    idle_s     : 多少秒没人用就自动关相机
+    verbose    : 打印开关
+    
+    典型用法::
+    
+        lease = CameraLease("/dev/video0", profile="color")
+        lease.warm(uses=2)              # 板子发 PREP 时提前热起来
+        h = lease.acquire(wait_s=1.5)   # 拿一个句柄
+        ok, frame = h.read()
+        h.release()                     # 归还（不会立刻关相机）"""
     def __init__(self, dev="/dev/video0", profile="main",
                  settle=DEFAULT_SETTLE, idle_timeout=DEFAULT_IDLE,
                  opener=None, size=(640, 480), verbose=False):
+        """初始化。只记参数，不打开相机（第一次 acquire/warm 才真开）。"""
         self.dev = dev
         self.profile = profile
         self.settle = settle
@@ -121,6 +151,9 @@ class CameraLease:
 
     # ---------- 后台线程 ----------
     def _worker(self):
+        """后台取帧线程：一直读 cap.read()，把最新一帧存进 self._latest。
+        
+        只在状态是"运行中"时取帧；空闲超时后自己关相机、退出线程。"""
         cap = self._opener()
         if cap is None:
             with self._lock:
@@ -186,6 +219,12 @@ class CameraLease:
 
     # ---------- 对外 ----------
     def warm(self, uses=1, profile=None):
+        """预热相机（板子发 PREP 时调用）：提前开流、开始丢帧收敛。
+        
+        参数
+        ----
+        uses    : 这台相机之后要被几次任务用到（只是延长空闲窗口）
+        profile : 临时换档位，不填用构造时的"""
         """预热：不阻塞。已在跑就只续期。"""
         if profile:
             self.profile = profile
@@ -201,6 +240,18 @@ class CameraLease:
         return True
 
     def acquire(self, wait_s=1.5):
+        """拿一个帧句柄；返回 None 表示相机没就绪（打不开/还没出帧）。
+        
+        参数
+        ----
+        wait_s : 最多等多少秒让相机出第一帧
+        
+        用法::
+        
+            h = lease.acquire()
+            if h:
+                ok, frame = h.read()
+                h.release()"""
         """等就绪后返回句柄；超时返回 None"""
         deadline = time.time() + wait_s
         while time.time() < deadline:
@@ -227,10 +278,12 @@ class CameraLease:
         return False, None
 
     def touch(self):
+        """刷新最近使用时间，防止空闲超时把相机关掉。"""
         with self._lock:
             self._last_use = time.time()
 
     def release_now(self):
+        """立刻关相机（要切到扫码相机、或程序退出时用）。"""
         self._stop.set()
         t = self._thread
         if t is not None:
@@ -244,8 +297,10 @@ class CameraLease:
 
     @property
     def ready(self):
+        """相机是不是已经出过帧了（True = 可以 acquire）。"""
         return self._ready
 
     def idle_s(self):
+        """距离上次使用过了多少秒（空闲超时判断用）。"""
         with self._lock:
             return time.time() - self._last_use

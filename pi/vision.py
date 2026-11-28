@@ -2,11 +2,37 @@
 # -*- coding: utf-8 -*-
 """视觉总入口：一帧图像 → 场景里有什么
 
-把三个模块捏在一起，给 pi_main 一个统一接口：
+把几个识别模块捏在一起，给 pi_main 一个统一接口。
 
-    找彩色物体   ball_color.detect_balls_v2   （先找球再定色，抗反光）
-    判球/圆台    detect_scene_v3.classify     （bulge+fill+aspect 打分）
-    找排爆桶     bucket.detect_bucket         （黑色圆柱）
+为什么要有两路检测
+------------------
+单靠一种方法总会在某种场景失效，所以跑两路、互补：
+
+① v2「先找球再定色」（ball_color.detect_balls_v2）
+   先按"饱和度 + 亮度"找色块，再在色块内部投票定颜色。
+   优点：抗反光；缺点：背景本身就是彩色（木桌、黄地面）时，
+   整幅画面会连成一块，什么都找不到。
+
+② v3「逐色掩膜 + 门槛」（detect_scene_v3.detect_frame）
+   每种颜色单独做掩膜，再用面积/圆度/填充率/锥度过滤。
+   优点：背景再花也能挑出目标；缺点：慢一点，也怕两个目标粘一起。
+
+策略（见 detect_scene 的实现）：
+  · want="ball"    → 先跑 ①，找不到再用 ② 兜底
+  · want="frustum" → 先跑 ②（能认深蓝/浅蓝/黄/黑），不够再用 ① 补
+  · 两路合并时按中心距离去重，同一个东西只留一个
+
+每一项的格式都是统一的 dict：
+    {"color", "kind", "shape", "cx", "cy", "r", "w", "h",
+     "area", "conf", "hsv"}
+
+    color : 颜色名（red/green/blue/yellow/lightblue/darkblue/black）
+    kind  : "ball" 球 / "frustum" 圆台
+    shape : 串口里用的代号 "B" / "F"
+    cx,cy : 框中心（像素）
+    r     : 外接圆半径（给距离/大小判断用）
+    w,h   : 外接矩形（画框用）
+    conf  : 置信度（形状打分的分数，越大越像）
 
 用法
 ----

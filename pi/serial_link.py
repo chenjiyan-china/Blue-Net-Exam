@@ -1,14 +1,40 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""树莓派 ⇄ 控制板 串口协议实现
+"""树莓派 ⇄ 控制板 串口协议实现（ASCII + 二进制两套，同一根线）
 
-用法:
-    from serial_link import SerialLink, SerialTransport, make_fake_pair
+一根线跑两种帧，靠**帧头**区分（和板子 TaskLink.c 的做法完全一致）：
 
-    link = SerialLink(SerialTransport("/dev/serial0", 115200))
-    ok, seq = link.send_reliable("GRAB", "120.5", "45.0", "30.0", "R")
+    $......\r\n       ASCII 帧：识别、对中、动作回报
+    AA 55 ......       二进制帧：扫码那一路（CRC8 校验）
 
-    for msg in link.poll():
+ASCII 帧长这样
+--------------
+    $STOP,11,7,3,1*2D\r\n
+     │    │ │ │ │  └── 校验：$ 之后、* 之前所有字节 XOR，两位大写十六进制
+     │    │ │ │ └───── 业务字段（这里：球位）
+     │    │ │ └─────── 业务字段（这里：工位号 3）
+     │    │ └───────── 业务字段（这里：请求号，Pi 原样回填）
+     │    └─────────── 帧序号 1~999，每发一帧 +1
+     └──────────────── 帧类型
+
+二进制帧长这样
+--------------
+    AA 55 | TYPE | SEQ | LEN | PAYLOAD | CRC8
+    · CRC8：多项式 0x07、初值 0，覆盖 TYPE..PAYLOAD
+    · 例：AA 55 06 03 04 01 05 02 64 FF  = T_QR(a=1,b=5,c=2,conf=100)
+
+本文件里的类
+------------
+    Message        一条解析好的 ASCII 帧（type / seq / fields）
+    SerialTransport 真串口（包 pyserial），只有 write/read/close
+    FakeTransport   内存管道，测试和 --demo 用
+    SerialLink      链路层：分帧、校验、ACK、重发、心跳、去重
+
+用法::
+
+    link = SerialLink(SerialTransport("/dev/ttyUSB0", 115200))
+    link.send_judge(req, True)          # $RSP,seq,req,YES
+    for msg in link.poll():             # 收帧（二进制那路走 on_state 回调）
         print(msg.type, msg.seq, msg.fields)
 """
 import threading
@@ -109,6 +135,17 @@ def build_result_fields(req_seq, code, items, ver=PROTO_VER):
 
 
 class Message:
+    """一条解析好的 ASCII 帧
+
+    属性
+    ----
+    type   : 帧类型，如 "STOP" / "RSP" / "DONE"
+    seq    : 本帧序号（1~999）
+    fields : 业务字段列表（字符串，按逗号切开）
+    raw    : 原始文本，调试用
+
+    ``field(i, default)`` 取第 i 个字段，越界返回 default。
+    """
     __slots__ = ("type", "seq", "fields", "raw")
 
     def __init__(self, mtype, seq, fields, raw=""):
@@ -121,6 +158,7 @@ class Message:
         return "Message(%s, %s, %s)" % (self.type, self.seq, self.fields)
 
     def field(self, i, default=None):
+        """取第 i 个业务字段（字符串）。越界或为空时返回 default。"""
         return self.fields[i] if len(self.fields) > i else default
 
 
@@ -160,6 +198,10 @@ def parse_line(line):
 # ---------------- 传输层 ----------------
 
 class SerialTransport:
+    """真串口：pyserial 外面包一层，只暴露 write/read/close。
+    
+    主循环用 ``read()`` 一次性把缓冲区里的字节全取出来（非阻塞，timeout=0.02），
+    交给 SerialLink 去做分帧。"""
     """真实串口"""
 
     def __init__(self, port, baud=115200, timeout=0.02):
@@ -167,16 +209,26 @@ class SerialTransport:
         self.ser = serial.Serial(port, baud, timeout=timeout)
 
     def write(self, data):
+        """写进对端能读到的缓冲区。"""
+        """往串口写原始字节。"""
         return self.ser.write(data)
 
     def read(self, n=4096):
+        """把缓冲区里的字节取走（取完就空）。"""
+        """读最多 n 字节（非阻塞，没数据返回空）。"""
         return self.ser.read(n)
 
     def close(self):
+        """假串口没有资源要释放，占位而已。"""
+        """关串口。"""
         self.ser.close()
 
 
 class FakeTransport:
+    """内存里的假串口：一端写、另一端读（测试 / --demo 用）
+
+    ``make_fake_pair()`` 直接给你一对，A 写的 B 能读到，反过来也一样。
+    """
     """内存管道，用于自测"""
 
     def __init__(self, rx, tx):
@@ -209,6 +261,27 @@ def make_fake_pair():
 # ---------------- 链路层 ----------------
 
 class SerialLink:
+    """链路层：把"发一条消息"变成"发一帧 + 等 ACK + 失败重发"
+
+    参数
+    ----
+    transport    : SerialTransport 或 FakeTransport
+    ack_timeout  : 等 ACK 的超时（秒），默认 0.2
+    retries      : 没等到 ACK 重发几次，默认 3
+    hb_period    : 心跳间隔（秒），默认 0.5
+    dead_timeout : 多久没收到任何帧算断链（秒），默认 1.5
+    dedup_size   : 去重表大小（对端重发的帧只 ACK 不重复执行）
+
+    对外主要方法
+    ------------
+    send_judge(req, ok)      回识别结果  → $RSP,seq,req,YES|NO
+    send_aim(req, ok)        回对中结果  → $AIM,seq,req,OK|FAIL
+    send_arm(axis, spd, ms)  让机械臂转  → $ARM,seq,Y,30,120（5 字段）
+    send_qr(a, b, c, conf)   回扫码结果  → 二进制 T_QR
+    poll()                   收帧；二进制帧走 on_state 回调
+    wait_done(timeout)       等一条 DONE
+    start_heartbeat()        起心跳线程
+    """
     """收发封装：自动分帧、校验、ACK 重传、心跳"""
 
     def __init__(self, transport, ack_timeout=0.2, retries=3,
@@ -245,10 +318,12 @@ class SerialLink:
 
     # ---------- 底层 ----------
     def _next_seq(self):
+        """下一个 ASCII 帧序号（1~999 循环）。"""
         self.seq = self.seq % 999 + 1
         return self.seq
 
     def _drain(self):
+        """把串口里现有的字节全部读进 self.buf（不做解析）。"""
         data = self.tr.read()
         if data:
             self.buf.extend(data)
@@ -350,6 +425,10 @@ class SerialLink:
                     print("[link] on_state 回调出错:", e)
 
     def _is_dup(self, msg):
+        """判断这是不是对端重发的帧。
+        
+        对端没收到 ACK 会重发同一条（type+seq 相同）；
+        重发的帧只再 ACK 一次，不重复执行（否则会重复夹取）。"""
         key = (msg.type, msg.seq)
         if key in self._seen:
             return True
@@ -359,10 +438,14 @@ class SerialLink:
         return False
 
     def clear_dedup(self):
+        """清空去重表（重启一轮任务、或对端换了序号时调用）。"""
         self._seen.clear()
 
     # ---------- 发送 ----------
     def send(self, mtype, *fields):
+        """发一条 ASCII 帧（不等 ACK），返回本帧序号。
+        
+        要保证送达就用 ``send_reliable()``；心跳这种丢了也无所谓的用这个。"""
         seq = self._next_seq()
         with self._tx_lock:
             self.tr.write(build_frame(mtype, seq, fields))
@@ -491,6 +574,7 @@ class SerialLink:
 
     # ---------- 心跳 ----------
     def heartbeat(self):
+        """发一次心跳（$HB,seq）。心跳线程每 hb_period 秒调一次。"""
         now = time.time()
         if now - self.last_hb >= self.hb_period:
             self.send("HB")
@@ -515,15 +599,18 @@ class SerialLink:
         self._hb_thread.start()
 
     def stop_heartbeat(self):
+        """停掉心跳线程（断开前调用）。"""
         self._hb_stop.set()
         if self._hb_thread is not None:
             self._hb_thread.join(timeout=0.3)
             self._hb_thread = None
 
     def link_alive(self):
+        """最近 dead_timeout 秒内有没有收到过任何帧（判断链路是否还活着）。"""
         return (time.time() - self.last_rx) < self.dead_timeout
 
     def ack(self, seq):
+        """回 ACK：确认收到了对方的第 seq 帧。"""
         self.send("ACK", seq)
 
     def nak(self, seq, reason="ERR"):

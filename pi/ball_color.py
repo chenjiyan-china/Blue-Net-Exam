@@ -57,6 +57,20 @@ COLORS = {
                "ranges": [((90, 110, 100), (135, 255, 255))]},
 }
 
+# 三个区间的含义（OpenCV 的 H 是 0~180，不是 0~360）：
+#
+#   颜色   H 范围        S 下限   V 下限   说明
+#   ----   -----------   ------   ------   ------------------------------
+#   红     0~35 / 160~180  110      60     现场光偏暖，红球实测 H≈24（发橙），
+#                                          所以 0~35 全算红（小球任务里没有黄）
+#   绿     35~90           55       50     绿球比较暗，S 下限要放低
+#   蓝     90~135         110      100     蓝球要够饱和才认得准
+#
+# 调法：
+#   · 认不出某颗球 → 先看 --probe 打印的 HSV，再把对应 H 范围放宽一点
+#   · 认错颜色     → 把两个颜色的 H 边界往中间收
+#   · 背景被认成球 → 提高 S/V 下限
+
 # 小球任务允许的颜色名（给串口 RSP 用）
 BALL_COLORS = ("red", "green", "blue")
 
@@ -65,6 +79,16 @@ STATE = {"jpg": None, "seq": 0}
 
 
 def build_mask(hsv, ranges):
+    """多个 HSV 区间取并集 → 二值掩膜（开运算去噪 + 闭运算补洞）。
+    
+    参数
+    ----
+    hsv    : 已经转成 HSV 的整帧
+    ranges : [(下限, 上限), ...]
+    
+    返回
+    ----
+    0/255 单通道掩膜"""
     m = None
     for lo, hi in ranges:
         t = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
@@ -244,6 +268,20 @@ def detect_any(frame, min_area, detector="v2", sat_min=55, val_min=50):
 
 
 def _aggregate(lst, spread):
+    """多帧投票：把同一个颜色最近几帧的检测合成一个稳定结果。
+    
+    取每项的中位数（中心、半径、面积），并且要求各帧中心的
+    散布不超过 ``spread`` 像素 —— 超过就认为"这几帧不是同一颗球"，
+    整组作废（返回 None）。
+    
+    参数
+    ----
+    lst    : 同一颜色最近 N 帧的检测元组列表
+    spread : 允许的中心散布（像素）
+    
+    返回
+    ----
+    合成后的元组，或 None"""
     """多帧投票汇总：cx/cy/r 取中位数，散布超限返回 None（整色作废）"""
     xs = sorted(d[1] for d in lst)
     ys = sorted(d[2] for d in lst)
@@ -252,6 +290,7 @@ def _aggregate(lst, spread):
         return None
 
     def med(v):
+        """取中位数（比平均数抗离群值）。"""
         n = len(v)
         return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) // 2
 
@@ -260,6 +299,7 @@ def _aggregate(lst, spread):
 
 
 def annotate(frame, dets):
+    """把检测结果画到图上：圆 + 颜色名 + 中心坐标，返回新图（不改原图）。"""
     vis = frame.copy()
     for name, x, y, r, area, hsv_mean in dets:
         col = COLORS.get(name, {}).get("bgr", (255, 255, 255))
@@ -271,6 +311,7 @@ def annotate(frame, dets):
 
 
 def summary_line(dets):
+    """一行文字总结当前帧的检测结果，给终端日志用。"""
     if not dets:
         return "未检测到球"
     return " | ".join("%s(%d,%d) HSV=%s" % (n, x, y, h)
@@ -287,6 +328,9 @@ p{text-align:center;font-size:14px;color:#888}</style></head>
 
 
 class Handler(BaseHTTPRequestHandler):
+    """内置的 MJPEG 网页服务：浏览器访问就能看到实时标注画面。
+    
+    只用于调试（--serve / --live）；比赛运行不依赖它。"""
     def log_message(self, *a):
         pass
 
@@ -335,6 +379,12 @@ def _smooth(stab, dets):
 
 
 def main():
+    """命令行入口。
+    
+        python ball_color.py --serve               # 网页实时看 :8093
+        python ball_color.py --duration 6 --save a.jpg
+        python ball_color.py --image shot.jpg      # 离线看一张图
+        python ball_color.py --probe               # 只打印画面中心/左上角的 HSV"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=None,
                     help="颜色相机设备（默认按角色 color 自动取）")
