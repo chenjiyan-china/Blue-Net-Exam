@@ -218,3 +218,57 @@ int main(void)
     return 0;
 }
 #endif
+
+/* ================================================================
+ * v1.5 补丁：两条新消息
+ *
+ *   Pi → 板   $RSP,<seq>,<请求号>,YES|NO      （4 个字段，不再是长包）
+ *   Pi → 板   $ARM,<seq>,<轴>,<速度>,<时长>   （5 个字段！）
+ *
+ * ⚠️ 你现有的 #define CarMaxFields 4U 必须改成 5U，
+ *    否则 ARM 帧数到第 5 个逗号就整条丢弃。
+ * ================================================================ */
+
+/* 在 HandleCarFrame() 里加这两个分支： */
+#if 0
+static void OnCarFrame(const frame_t *f, uint8_t count)
+{
+    if (!strcmp(f->type, "RSP") && count == 4)
+    {
+        /* f->fields[0] = 请求号, f->fields[1] = "YES" / "NO" */
+        int req = frame_int(f, 0, -1);
+        const char *ans = f->fields[1];
+
+        if (req != my_request_id) return;          /* 不是这次的回包 */
+
+        if (!strcmp(ans, "YES"))
+        {
+            /* 对准了，可以夹 */
+            detect_result = TASK_LINK_DETECT_MATCH;
+        }
+        else if (!strcmp(ans, "NO"))
+        {
+            detect_result = TASK_LINK_DETECT_MISS;
+        }
+    }
+    else if (!strcmp(f->type, "ARM") && count == 5)
+    {
+        /* f->fields[0] = 轴, [1] = 速度, [2] = 时长ms */
+        char    axis  = f->fields[0][0];
+        int16_t speed = (int16_t)frame_int(f, 1, 0);
+        uint32_t ms   = (uint32_t)frame_int(f, 2, 0);
+        Arm_Handle(axis, speed, ms);               /* 见 arm_handler.c */
+    }
+}
+#endif
+
+/* 回 YES / NO 的组帧： */
+#if 0
+static void ReplyJudge(int request_id, int yes)
+{
+    char buf[64];
+    /* 注意：不是 "$ACK"，是 "$RSP"；请求号原样带回 */
+    frame_build(buf, "RSP", request_id, yes ? "YES" : "NO");
+    SendString(buf);        /* 你现有的发送函数 */
+}
+#endif
