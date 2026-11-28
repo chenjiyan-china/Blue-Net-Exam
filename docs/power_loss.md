@@ -182,3 +182,57 @@ bash vscode_reset.sh --check
 python3 cam_devices.py --check     # 两台相机都在
 python3 mission_test.py            # 流程能跑通
 ```
+
+---
+
+## 五、2026-11-28 复查（要经常断电了，先看这里）
+
+当时的实测数据：
+
+| 项 | 数值 | 说明 |
+|---|---|---|
+| 根分区挂载 | `rw,noatime` | **没有 `commit=600`** —— `setup_sd_protect.sh` 还没跑 |
+| journald | `/var/log/journal` 只有 4 KB | 基本等于"日志写内存"，问题不大 |
+| swappiness | 60（默认） | 偏高，可以调 10 |
+| 回写间隔 | 5 秒（默认 500） | 危险窗口就是这个 5 秒 |
+| 开机 33 分钟写入 | **约 38 MB** | 大头是 `.vscode-server`（3.8 GB，5 个版本） |
+| 健康 | `throttled=0x0`、30 °C、40% 占用 | 供电和温度都正常 |
+| mmc 报错 | 无 | 卡还没坏，但型号是杂牌 SK32G（2023-09） |
+
+**结论：会。** 只要"拔电时正在写盘"，就还是可能像上次那样卡死（绿
+灯常亮、ssh 连不上）。而且现在要频繁断电，撞上的机会变多了。
+
+### 按性价比做这三件（都不影响比赛）
+
+1. **跑一次保护脚本**（要 sudo 密码，只能你自己来）
+
+   `ash
+   cd ~/projects/car/pi
+   sudo bash setup_sd_protect.sh --dry-run   # 先看
+   sudo bash setup_sd_protect.sh             # 再改
+   sudo reboot
+   `
+
+   改完 `/proc/mounts` 里应该能看到 `commit=600`。
+
+2. **断开 vscode 再删旧版本**（省 2.6 GB，写入明显变少）
+
+   `ash
+   # 保留最近用的那个，其余四个删掉（VS Code 需要时会自己重下）
+   ls -1dt ~/.vscode-server/cli/servers/Stable-* | tail -n +2 | xargs rm -rf
+   `
+
+3. **拔电前 3 秒**：能 ssh 就执行
+
+   `ash
+   bash ~/projects/car/pi/safe_off.sh --sync   # 只刷盘
+   bash ~/projects/car/pi/safe_off.sh          # 刷盘 + 关机
+   `
+
+   连不上就**等灯不闪了再拔**（绿灯常亮=在写卡，这时拔最危险）。
+
+### 我们自己的程序会不会写卡？
+
+不会。`pi_main` 跑起来只在内存里处理，除非显式 `--save`；
+串口日志只打到终端。所以**断电风险来自系统（vscode / 日志 / 更新），
+不是来自我们的代码**。
