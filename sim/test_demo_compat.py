@@ -207,6 +207,46 @@ for st, idx, name, expect, _ in mapping:
         hit = "on_zone_stop" in src
     check("station=%d idx=%d %-10s -> %s" % (st, idx, name, expect), hit)
 
+
+# ---------------- 6. M1 扫码这一路（V1_M1_Demo）----------------
+print("\n[6] M1 扫码链路（V1_M1_Demo.zip 里的原样字节）")
+
+# 他们 README 里写死的两帧请求
+M1_FRAMES = [
+    ("到达 M1", "AA 55 20 01 03 01 01 00 1D", 1, 1),
+    ("开始扫码", "AA 55 20 02 03 03 00 00 78", 3, 0),
+]
+for name, hexstr, want_state, want_task in M1_FRAMES:
+    b = bytes.fromhex(hexstr.replace(" ", ""))
+    ok = (b[:2] == QR_HEAD and b[2] == T_STATE and b[4] == 3
+          and b[5] == want_state and b[6] == want_task
+          and crc8(b[2:5 + b[4]]) == b[5 + b[4]])
+    check("%-6s state=%d task=%d" % (name, want_state, want_task), ok, hexstr)
+
+# 我们回的 T_QR 必须和他们 README 里的示例逐字节一致
+ours = build_qr_frame(T_QR, 1, bytes((1, 2, 3, 100)))
+want = bytes.fromhex("AA 55 06 01 04 01 02 03 64 AE".replace(" ", ""))
+check("T_QR 与 README 示例逐字节一致", ours == want, ours.hex(" ").upper())
+
+# 序号从 0 开始 +1，第一帧就是 seq=1
+check("首帧序号=1", ours[3] == 1, str(ours[3]))
+
+# 坏 CRC 应被拒（他们用 AF 测）
+bad = bytearray(want)
+bad[-1] = 0xAF
+check("坏 CRC(0xAF) 被拒", not demo_handle_bin(bytes(bad)))
+
+# T_QR 没有应答帧：我们不该等 ACK
+import inspect  # noqa: E402
+from serial_link import SerialLink  # noqa: E402
+src_send_qr = inspect.getsource(SerialLink.send_qr)
+check("send_qr 不等 ACK（板子不回）", "reliable" not in src_send_qr)
+
+# 板子开始扫码的 state 值，和我们回调里判断的一致
+import serial_link as sl  # noqa: E402
+check("S_AT_TASK=1 对上", sl.S_AT_TASK == 1, str(sl.S_AT_TASK))
+check("S_SCAN=3 对上", sl.S_SCAN == 3, str(sl.S_SCAN))
+
 print("\n" + "=" * 64)
 print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
 print("=" * 64)

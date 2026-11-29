@@ -143,7 +143,8 @@ class PiController:
             self.target_word = ""
         self.frames = 3          # 每次 STOP 拍几帧，多数投票
         self.qr_ms = 800         # 单帧解码预算
-        self.qr_tries = 12       # 最多试几帧
+        self.qr_tries = 80       # 最多试几帧（还有时间窗口兜底）
+        self.qr_seconds = 25     # 扫码最多等多少秒（板子那边是不超时的）
         self.qr_votes = 2        # 队友的 Reader 要几票一致
         self.qr_paths = ["~/projects/qr_zone"]   # 队友 pi_vision 的位置
         self.qr_dev = None       # 临时指定扫码相机
@@ -762,8 +763,9 @@ class PiController:
             reader = mod.Reader(budget_ms=self.qr_ms,
                                 votes=self.qr_votes, window=5)
 
-        self.log("扫码：开始取帧（最多 %d 帧，每帧预算 %d ms）"
-                 % (self.qr_tries, self.qr_ms))
+        deadline = time.time() + max(float(self.qr_seconds), 1.0)
+        self.log("扫码：开始取帧（最多 %d 帧 / %d 秒，每帧预算 %d ms）"
+                 % (self.qr_tries, self.qr_seconds, self.qr_ms))
         code = detail = None
         info = {}
         tried = 0
@@ -775,8 +777,14 @@ class PiController:
                 code = mod.decode(frame, self.qr_ms)
                 detail = mod.Voter.parse(code) if code else None
             stage = info.get("stage") if isinstance(info, dict) else "?"
-            self.log("扫码：第 %d 帧 -> %s" % (tried, stage or "?"))
+            self.log("扫码：第 %d 帧 -> %s%s"
+                     % (tried, stage or "?",
+                        "（%ds）" % (deadline - time.time())
+                        if (tried % 5) == 0 else ""))
             if code and detail:
+                break
+            if time.time() > deadline:
+                self.log("扫码：到 %.0f 秒还没解到，放弃" % self.qr_seconds)
                 break
 
         if not code or not detail:
@@ -953,6 +961,8 @@ def main():
     ap.add_argument("--qr-path", default=None,
                     help="队友 pi_vision 的目录（默认 ~/projects/qr_zone）")
     ap.add_argument("--qr-dev", default=None, help="扫码相机（默认按 qr 角色取）")
+    ap.add_argument("--qr-seconds", type=int, default=25,
+                    help="扫码最多等多少秒（默认 25，板子那边不超时）")
     ap.add_argument("--qr-votes", type=int, default=2,
                     help="扫码投票票数（默认 2 帧一致）")
     ap.add_argument("--palette", default=None,
@@ -1018,6 +1028,7 @@ def main():
         ctrl.qr_paths = [args.qr_path]
     ctrl.qr_dev = args.qr_dev
     ctrl.qr_votes = args.qr_votes
+    ctrl.qr_seconds = args.qr_seconds
     ctrl.arm_speed = args.arm_speed
     ctrl.arm_sign = args.arm_sign
     ctrl.coarse_ms = args.coarse_ms
