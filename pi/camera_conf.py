@@ -141,11 +141,17 @@ def scan(include_all=False):
 
 def load_conf():
     """读 cameras.json（角色 → 设备/端口）。文件不存在或坏了返回空 dict。"""
-    try:
-        with open(CONF_PATH) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+    # 注意用 utf-8-sig：Windows 上编辑过的 cameras.json 可能带 BOM，
+    # 普通 utf-8 读会让 json.load 直接报错、绑定全部失效。
+    for enc in ("utf-8-sig", "utf-8"):
+        try:
+            with open(CONF_PATH, encoding=enc) as f:
+                conf = json.load(f)
+            if isinstance(conf, dict):
+                return conf
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def save_conf(conf):

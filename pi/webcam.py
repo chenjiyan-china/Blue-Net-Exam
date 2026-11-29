@@ -65,7 +65,7 @@ LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------- 采集线程
-def capture_loop(cap, quality, fps_target, flip):
+def capture_loop(cap, quality, fps_target, flip, hook=None):
     prev = time.time()
     while True:
         ok, frame = cap.read()
@@ -79,6 +79,13 @@ def capture_loop(cap, quality, fps_target, flip):
             frame = cv2.flip(frame, 0)
         elif flip == "hv":
             frame = cv2.flip(frame, -1)
+
+        if hook is not None:
+            try:
+                hook.update(frame)
+                frame = hook.draw(frame)
+            except Exception:
+                pass
 
         ok2, buf = cv2.imencode(".jpg", frame,
                                 [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -298,7 +305,7 @@ def main():
                   title="%s 相机" % args.role)
 
 
-def serve_capture(cap, port, fps, flip, quality, title="摄像头"):
+def serve_capture(cap, port, fps, flip, quality, title="摄像头", hook=None):
     """把已经打开的相机跑成网页直播（阻塞到 Ctrl+C）"""
     try:
         srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
@@ -312,7 +319,7 @@ def serve_capture(cap, port, fps, flip, quality, title="摄像头"):
         return
 
     t = threading.Thread(target=capture_loop,
-                         args=(cap, quality, fps, flip),
+                         args=(cap, quality, fps, flip, hook),
                          daemon=True)
     t.start()
 

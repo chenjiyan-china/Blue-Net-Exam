@@ -1,24 +1,36 @@
 [Unit]
-Description=Car vision main (pi_main)
-# 网络起来之前也要能跑 —— 比赛现场不联网
+Description=Car vision main (pi_main) —— 树莓派视觉主程序
+Documentation=file:///home/pi/projects/car/docs/serial_protocol.md
+# 比赛现场不联网，桌面/多用户起来就行
 After=multi-user.target
 Wants=multi-user.target
 
 [Service]
 Type=simple
 User=pi
+Group=pi
 WorkingDirectory=/home/pi/projects/car/pi
 
-# 需要改串口/相机/档位时改这一行
+# 板子可能比派晚插上：最多等 20 秒，等不到也照样起（后面自动重试）
+ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/ttyUSB0 ]; do i=$((i+1)); sleep 1; done; exit 0'
+
+# 要改串口 / 相机 / 对中参数，改这一行（改完 sudo systemctl daemon-reload）
 ExecStart=/home/pi/projects/hello/.venv/bin/python -u pi_main.py /dev/ttyUSB0 --lease --cam-role color
 
-# 崩了自动拉起（相机被占用、串口拔掉这类问题重启就好）
+# 崩了自动拉起（相机被占、串口拔了，重启一般就好）
 Restart=always
 RestartSec=3
 
-# 日志写文件（别写 /var/log，省得和系统日志抢 IO）
+# 用 SIGINT 停（和 Ctrl+C 一样，能正常关相机）
+KillSignal=SIGINT
+TimeoutStopSec=8
+
+# 日志：写文件，方便现场 tail -f；别写 /var/log 抢系统盘的 IO
 StandardOutput=append:/home/pi/projects/car/logs/main.log
 StandardError=append:/home/pi/projects/car/logs/main.err
+
+# 关掉 systemd 的日志限流，否则高频输出会被吞
+LogRateLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target

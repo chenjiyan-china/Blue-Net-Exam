@@ -933,6 +933,26 @@ def load_task(path="task.json"):
     return a, b, d.get("zone")
 
 
+def wait_for_port(port, seconds=30):
+    """等串口设备出现（板子插上 / USB 枚举完成）
+
+    开机自启时服务会比硬件先起来，等 30 秒能省掉十几轮重启。
+    """
+    import os
+    import time
+
+    end = time.time() + max(int(seconds), 0)
+    shown = False
+    while time.time() < end:
+        if os.path.exists(port):
+            return True
+        if not shown:
+            print("等待串口 %s 出现（最多 %d 秒）……" % (port, seconds))
+            shown = True
+        time.sleep(1)
+    return os.path.exists(port)
+
+
 def main():
     """命令行入口。
     
@@ -961,6 +981,8 @@ def main():
     ap.add_argument("--qr-path", default=None,
                     help="队友 pi_vision 的目录（默认 ~/projects/qr_zone）")
     ap.add_argument("--qr-dev", default=None, help="扫码相机（默认按 qr 角色取）")
+    ap.add_argument("--wait-port", type=int, default=30,
+                    help="开机自启时等串口多少秒（默认 30）")
     ap.add_argument("--qr-seconds", type=int, default=25,
                     help="扫码最多等多少秒（默认 25，板子那边不超时）")
     ap.add_argument("--qr-votes", type=int, default=2,
@@ -1002,6 +1024,12 @@ def main():
                 cam_dev = "/dev/video0"
         lease = CameraLease(cam_dev, profile=args.profile, verbose=True)
         print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
+
+    # 串口可能比程序晚出现（开机自启、板子后插）：等一会儿，别直接崩
+    if not wait_for_port(args.port, args.wait_port):
+        print("❌ 等了 %d 秒还是没有 %s —— 检查 usb 线 / 板子供电"
+              % (args.wait_port, args.port))
+        return 1
 
     link = SerialLink(SerialTransport(args.port, 115200))
     palette = args.palette
