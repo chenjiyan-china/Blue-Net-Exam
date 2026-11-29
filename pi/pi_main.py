@@ -430,6 +430,11 @@ class PiController:
             return
 
         # ---- 第二段：只判颜色 ----
+        #
+        # 这一段**只能回 RSP，不能发 ARM / AIM**：
+        # 板子的 TaskLink.c 里 AimAllowed() 对 M4 判色阶段是 return 0，
+        # 它此时也不接受 AIM（ReadAimResult 同样被挡）。
+        # 换句话说：转盘停了以后板子自己去夹，我们只负责"颜色对不对"。
         matched = self._match("frustum", want, 4)
         self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
                  % (found["color"], want or "?", "YES" if matched else "NO"))
@@ -440,13 +445,8 @@ class PiController:
             self.state = "WAIT_STOP"
             return
 
-        if self.mode == "servo":
-            ok = self.visual_center(finder=self._finder_frustum)
-            self.link.send_aim(request_id, ok)
-            self.state = "WAIT_DONE" if ok else "WAIT_STOP"
-        else:
-            self.link.send_aim(request_id, True)
-            self.state = "WAIT_DONE"
+        # 颜色对 -> 板子直接去夹（这一阶段它不接微调）
+        self.state = "WAIT_DONE"
 
     def _finder_frustum(self, frame):
         """给对中循环用：返回最近圆台的中心"""

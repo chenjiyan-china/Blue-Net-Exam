@@ -423,8 +423,10 @@ def test_m4_color_match():
 
     rsp = board.got("RSP")
     check("RSP 是 YES", rsp and rsp[0][2] == ["21", "YES"], str(rsp[:1]))
-    aim = board.got("AIM")
-    check("AIM 是 OK", aim and aim[0][2] == ["21", "OK"], str(aim[:1]))
+    # 板子这一段 AimAllowed()=0：不接受 ARM，也不收 AIM，所以我们只回 RSP
+    check("不发 ARM（板子判色阶段不接微调）",
+          not board.got("ARM"), str(board.got("ARM")))
+    check("不发 AIM（同上）", not board.got("AIM"), str(board.got("AIM")))
 
 
 def test_m4_color_miss():
