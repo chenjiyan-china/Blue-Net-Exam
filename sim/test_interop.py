@@ -454,6 +454,62 @@ def test_m4_no_frustum():
     check("没有 AIM", not board.got("AIM"), str(board.got("AIM")))
 
 
+
+def _bucket_ctrl(cx=620, has_bucket=True):
+    ctrl, board = make_ctrl("red")
+    ctrl.task_colors = {"ball": "red", "frustum": "darkblue"}
+    ctrl.detect = lambda f: {
+        "items": [],
+        "bucket": ({"cx": cx, "cy": 300, "r": 40, "conf": 80}
+                   if has_bucket else None)}
+    return ctrl, board
+
+
+def test_bucket_center():
+    print("\n[12] M3 桶口（station=3, idx=0）：只对中，不发 RSP")
+    ctrl, board = _bucket_ctrl(cx=620)
+    ctrl.mode = "servo"
+    ctrl.ms_per_px = 1.2
+    ctrl.tol_px = 20
+    ctrl.fine_ms = 120
+    ctrl.align_steps = 6
+
+    def cx_now():
+        moved = 0.0
+        for _ty, _sq, f in board.got("ARM"):
+            try:
+                speed, ms = int(f[1]), int(f[2])
+            except (IndexError, ValueError):
+                continue
+            moved += ms * (1 if speed > 0 else -1) / ctrl.ms_per_px
+        return 620 - moved
+
+    ctrl.detect = lambda f: {
+        "items": [],
+        "bucket": {"cx": int(cx_now()), "cy": 300, "r": 40, "conf": 80}}
+
+    board.send("STOP,40,30,3,0")
+    run(ctrl, board, 1.2)
+
+    check("不发 RSP（板子这段不消费）", not board.got("RSP"), str(board.got("RSP")))
+    check("发过 ARM", len(board.got("ARM")) >= 1, "%d 条" % len(board.got("ARM")))
+    aim = board.got("AIM")
+    check("AIM 是 OK", aim and aim[0][2] == ["30", "OK"], str(aim[:1]))
+
+
+def test_bucket_missing():
+    print("\n[13] M3 桶口：画面里没有桶 → AIM FAIL")
+    ctrl, board = _bucket_ctrl(has_bucket=False)
+    ctrl.mode = "servo"
+    board.send("STOP,41,31,3,0")
+    run(ctrl, board, 0.8)
+
+    check("不发 RSP", not board.got("RSP"), str(board.got("RSP")))
+    aim = board.got("AIM")
+    check("AIM 是 FAIL", aim and aim[0][2] == ["31", "FAIL"], str(aim[:1]))
+    check("没转（没有目标可转）", not board.got("ARM"), str(board.got("ARM")))
+
+
 def main():
     print("=" * 60)
     print(" 与电控协议的对接验收（模拟板子跑真实代码路径）")
@@ -469,6 +525,8 @@ def main():
     test_m4_color_match()
     test_m4_color_miss()
     test_m4_no_frustum()
+    test_bucket_center()
+    test_bucket_missing()
     for b in _BOARDS:
         b.stop()
     print("\n" + "=" * 60)

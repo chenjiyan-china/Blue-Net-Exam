@@ -302,6 +302,11 @@ class PiController:
             #                      idx=1 转盘停了再判颜色
             self.on_m4_stop(request_id, phase=obj_index)
             return
+        if station == 3 and obj_index == 0:
+            # M3 的"桶口"：夹着球去放的时候，只要把桶口转到正中，不判颜色
+            # （板子这一段不消费 RSP，只等 ARM/DONE/AIM）
+            self.on_bucket_stop(request_id)
+            return
 
         kind = "ball"
         want = self.task_colors.get(kind) or self.target_word
@@ -325,6 +330,58 @@ class PiController:
             # judge 模式：不做对中，直接告诉板子"可以夹"
             self.link.send_aim(request_id, True)
             self.state = "WAIT_DONE"
+
+    # ---------------- M3 桶口（放球时对中，不判色）----------------
+    def _bucket_of(self, frame):
+        """画面里的排爆桶（黑色圆筒），没有返回 None
+
+        真识别要显式开 with_bucket（默认关，抓球时画面里根本没有桶）；
+        测试里的假识别直接把 bucket 放进结果里。
+        """
+        try:
+            if self._real_detect:
+                sc = self.detect(frame, palette=self.palette, want="ball",
+                                 with_bucket=True)
+            else:
+                sc = self.detect(frame)
+        except TypeError:
+            sc = self.detect(frame)
+        return (sc or {}).get("bucket")
+
+    def _finder_bucket(self, frame):
+        """给对中循环用：返回桶口中心"""
+        b = self._bucket_of(frame)
+        return (b["cx"], b["cy"]) if b else None
+
+    def on_bucket_stop(self, request_id):
+        """桶口对中：把排爆桶转到画面正中，好把球放进去
+
+        和找球不一样：
+          · **不判颜色** —— 桶是黑的，不存在"是不是目标色"这回事
+          · **不发 RSP** —— 板子这一段只等 ARM/DONE/AIM，发了也会被忽略
+          · 找不到桶就回 AIM FAIL，让板子自己重试
+        """
+        bucket = None
+        for frame in self._frames(max(self.frames, 2)):
+            bucket = self._bucket_of(frame)
+            if bucket:
+                break
+
+        if not bucket:
+            self.log("桶口对中：画面里没看到桶 -> AIM FAIL")
+            self.link.send_aim(request_id, False)
+            self.state = "WAIT_STOP"
+            return
+
+        self.log("桶口对中：桶在 (%d,%d) r=%d conf=%s"
+                 % (bucket["cx"], bucket["cy"], bucket["r"],
+                    bucket.get("conf", "?")))
+        if self.mode == "servo":
+            ok = self.visual_center(finder=self._finder_bucket)
+        else:
+            ok = True
+        self.link.send_aim(request_id, ok)
+        self.state = "WAIT_DONE" if ok else "WAIT_STOP"
 
     # ---------------- M4 转盘（两段式）----------------
     def _nearest_frustum(self, frame):
