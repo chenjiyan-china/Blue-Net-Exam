@@ -128,7 +128,10 @@ class PiController:
         self.camera = camera          # 占位相机（只有 --demo 用）；真机为 None
         self.lease = lease
         self.cam_dev = None           # 颜色相机的设备节点（main 里填）
+        self.cam_profile = "color"    # 相机档位（main 里按 --profile 填）
         self._direct_cap = None       # 租约不可用时直连的 VideoCapture 缓存
+        self._lease_fail = 0          # 租约连续失败次数
+        self._lease_off = False       # 放弃了租约，之后一直直连
         self._warned_no_frame = False
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
@@ -246,17 +249,26 @@ class PiController:
         返回 None 表示**真的没有画面**（相机没插 / 被占 / 打开失败），
         调用方必须能接受 None，不能把 None 丢给 cv2。
         """
-        if self.lease is not None:
+        if self.lease is not None and not self._lease_off:
             h = self.lease.acquire(wait_s=1.5)
             if h is not None:
+                self._lease_fail = 0
                 ok, frame = h.read()
                 h.release()
                 if ok and frame is not None:
                     return frame
                 self.log("相机租约：读到空帧")
             else:
-                self.log("相机租约没就绪（%s），改直连相机"
-                         % getattr(self.lease, "dev", "?"))
+                # 关键：直连一旦拿住设备，租约就永远抢不到 —— 每次还白等 1.5 秒，
+                # 对中时会让相邻两帧差 1.6 秒，目标早跑了。所以失败两次就放弃它。
+                self._lease_fail += 1
+                if self._lease_fail >= 2:
+                    self._lease_off = True
+                    self.log("相机租约一直拿不到（%s），之后全部直连"
+                             % getattr(self.lease, "dev", "?"))
+                else:
+                    self.log("相机租约没就绪（%s），这次直连"
+                             % getattr(self.lease, "dev", "?"))
         if self.camera is not None:       # --demo 的占位相机
             return self.camera.grab()
         return self._direct_grab()
@@ -284,10 +296,18 @@ class PiController:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            for _ in range(10):           # 丢几帧等曝光
+            # 套同一个档位：租约开相机时会 apply_profile，直连也必须做，
+            # 否则曝光/饱和度不同，颜色阈值全得重调（之前 0/3 帧匹配就是这个）
+            try:
+                from camera_conf import PROFILES, apply_profile
+                preset = PROFILES.get(self.cam_profile) or PROFILES["color"]
+                apply_profile(dev, preset, verbose=False)
+            except Exception as e:
+                self.log("设置相机档位失败（不影响对中）: %s" % e)
+            for _ in range(20):           # 丢几帧等曝光收敛
                 cap.read()
             self._direct_cap = (cap, dev)
-            self.log("已直连颜色相机: %s" % dev)
+            self.log("已直连颜色相机: %s（档位 %s）" % (dev, self.cam_profile))
 
         cap, dev = self._direct_cap
         ok, frame = cap.read()
@@ -591,25 +611,51 @@ class PiController:
                 self.log("粗转没收到 ACK")
             self.link.wait_done(self.coarse_ms / 1000.0 + 1.0)
 
+        # 在线估"1 像素要转多少毫秒"：不用标定，转两次就能自己算出来。
+        # 公式：est = 上次转的毫秒 / 目标实际挪了多少像素（转过头也算得对）
+        est = self.ms_per_px
+        prev_dx = None
+        prev_ms = 0
         for step in range(1, self.align_steps + 1):
-            frame = self._grab()
-            if frame is None:
+            pos = None
+            width = None
+            for attempt in range(3):          # 偶尔丢一帧不算丢目标
+                frame = self._grab()
+                if frame is None:
+                    continue
+                width = frame.shape[1]
+                pos = finder(frame)
+                if pos is not None:
+                    break
+                time.sleep(0.05)
+            if width is None:
                 self.log("对中：取不到画面")
                 return False
-            pos = finder(frame)
             if pos is None:
-                self.log("对中：画面里看不到目标了")
+                self.log("对中：连续 3 帧看不到目标，放弃")
                 return False
+
             cx = pos[0]
-            width = frame.shape[1]
             dx = cx - width / 2.0
 
             if abs(dx) <= self.tol_px:
-                self.log("对中完成：偏差 %.0f px（第 %d 步）" % (dx, step - 1))
+                self.log("对中完成：偏差 %+.0f px（第 %d 步）" % (dx, step - 1))
                 return True
 
-            ms = int(round(abs(dx) * self.ms_per_px))
+            # 用上一步的"没转到 / 转过头"实测更新比例
+            if prev_dx is not None and prev_ms > 0:
+                moved = prev_dx - dx          # 目标往左挪了多少像素（正=往左）
+                if abs(moved) >= 3:
+                    measured = prev_ms / abs(moved)
+                    measured = max(0.05, min(measured, 20.0))
+                    if abs(measured - est) > est * 0.15:
+                        self.log("对中：实测 1px≈%.2fms（原来按 %.2f），改用实测值"
+                                 % (measured, est))
+                    est = measured
+
+            ms = int(round(abs(dx) * est * 0.9))   # 0.9 留点余量，防振荡
             ms = max(25, min(ms, self.fine_ms))
+            prev_dx, prev_ms = dx, ms
             # 方向约定：目标在画面右侧(dx>0) -> 正速度（右转）
             #           目标在画面左侧(dx<0) -> 负速度（左转）
             # 板子 ArmYawLeftSpeed = -50，和这里一致；接线反了用 --arm-sign -1
@@ -1082,6 +1128,13 @@ def main():
                 cam_dev = "/dev/video0"
         lease = CameraLease(cam_dev, profile=args.profile, verbose=True)
         print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
+        # 开机就预热：开流 + 丢 40 帧收敛要 4~5 秒，正好和板子跑 M1 重叠，
+        # 等 M3 第一次要画面时已经就绪（不然第一次 STOP 会白等 5 秒）
+        try:
+            lease.warm(uses=3)
+            print("相机预热中（后台开流，不影响串口）")
+        except Exception as e:
+            print("相机预热失败（不影响运行，会退回直连）: %s" % e)
 
     # 串口可能比程序晚出现（开机自启、板子后插）：等一会儿，别直接崩
     if not wait_for_port(args.port, args.wait_port):
@@ -1111,6 +1164,7 @@ def main():
                         target=(args.target, args.shape), lease=lease,
                         palette=palette)
     ctrl.cam_dev = cam_dev
+    ctrl.cam_profile = args.profile
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
     if args.qr_path:
