@@ -123,11 +123,16 @@ for t in test_*.py; do echo "== $t"; $PY $t; done
 
 `qr_zone/pi_vision`（任务 1 扫码、任务 4 安置区）是**她的**，单独拷。
 
-我们的 `pi_main` 会从这两个地方**自动找**：
+我们的 `pi_main` 会**按顺序自动找**（不用改任何代码）：
 
 ```
---qr-path 指定的目录（默认 ~/projects/qr_zone）
+1. --qr-path 指定的目录
+2. ~/projects/qr_zone
+3. car/            ← 直接把 pi_vision 丢进 car/ 也行（推荐）
+4. car/pi/
 ```
+
+也就是说：**把 `pi_vision` 放进 `car/` 或 `~/projects/qr_zone` 都能被找到。**
 
 拷过去之后验证：
 

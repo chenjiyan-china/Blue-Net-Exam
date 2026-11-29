@@ -77,14 +77,19 @@ def main():
         import importlib
         import os as _os
         import sys as _sys
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        cands = [_os.path.expanduser("~/projects/qr_zone"),
+                 _os.path.dirname(here), here]
         mod = None
-        for p in (_os.path.expanduser("~/projects/qr_zone"),):
+        for p in cands:
             if _os.path.isdir(p) and p not in _sys.path:
                 _sys.path.insert(0, p)
-        try:
-            mod = importlib.import_module("pi_vision.qr")
-        except Exception:
-            mod = None
+            try:
+                mod = importlib.import_module("pi_vision.qr")
+                if mod is not None:
+                    break
+            except Exception:
+                mod = None
         line("pi_vision.qr (扫码)", mod is not None,
              "有 Reader/decode" if mod is not None else
              "没找到（--qr-path 指到 ~/projects/qr_zone）")

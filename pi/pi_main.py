@@ -569,30 +569,17 @@ class PiController:
 
     # ---------------- 安置区（工位 5 = 板子的 M5，模块归队友）----------------
     def _zone_module(self):
-        """找到队友的 pi_vision.zone + config"""
+        """队友的安置区模块：返回 (pi_vision.zone, pi_vision.config)"""
         import importlib
-        import os
-        import sys
 
-        def try_import():
-            try:
-                z = importlib.import_module("pi_vision.zone")
-                c = importlib.import_module("pi_vision.config")
-                return z, c
-            except Exception:
-                return None
-
-        mod = try_import()
-        if mod is not None:
-            return mod
-        for p in self.qr_paths:
-            p = os.path.expanduser(p)
-            if os.path.isdir(p) and p not in sys.path:
-                sys.path.insert(0, p)
-                mod = try_import()
-                if mod is not None:
-                    return mod
-        return None
+        z = self._import_vision("zone")
+        if z is None:
+            return None
+        try:
+            c = importlib.import_module("pi_vision.config")
+        except Exception:
+            return None
+        return z, c
 
     def _frames(self, n):
         """连着取 n 帧"""
@@ -672,32 +659,48 @@ class PiController:
             return default
 
     # ---------------- 扫码（二进制那一路）----------------
-    def _qr_module(self):
-        """找到**队友的**扫码模块 pi_vision.qr（任务 1 归她）
+    def _vision_search_paths(self):
+        """队友的 pi_vision 可能在哪儿（按优先级）
 
-        搜索顺序：已经在 sys.path 里 → --qr-path / 默认 ~/projects/qr_zone
+        1. ``--qr-path`` 指定的目录
+        2. ``~/projects/qr_zone``（她原来的位置）
+        3. **pi_main.py 的上一级**（也就是 car/ —— 把 pi_vision 直接丢进 car/ 也行）
+        4. pi_main.py 自己所在目录（car/pi/）
         """
-        import importlib
         import os
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        paths = [os.path.expanduser(p) for p in self.qr_paths]
+        paths.append(os.path.dirname(here))      # car/
+        paths.append(here)                       # car/pi/
+        out = []
+        for p in paths:
+            if p and os.path.isdir(p) and p not in out:
+                out.append(p)
+        return out
+
+    def _import_vision(self, submodule):
+        """导入 pi_vision.<submodule>（qr / zone），找不到返回 None"""
+        import importlib
         import sys
 
-        def try_import():
-            try:
-                return importlib.import_module("pi_vision.qr")
-            except Exception:
-                return None
-
-        mod = try_import()
-        if mod is not None:
-            return mod
-        for p in self.qr_paths:
-            p = os.path.expanduser(p)
-            if os.path.isdir(p) and p not in sys.path:
+        name = "pi_vision.%s" % submodule
+        try:
+            return importlib.import_module(name)
+        except Exception:
+            pass
+        for p in self._vision_search_paths():
+            if p not in sys.path:
                 sys.path.insert(0, p)
-                mod = try_import()
-                if mod is not None:
-                    return mod
+            try:
+                return importlib.import_module(name)
+            except Exception:
+                continue
         return None
+
+    def _qr_module(self):
+        """队友的扫码模块 pi_vision.qr（任务 1 归她）"""
+        return self._import_vision("qr")
 
     def _qr_frames(self, limit):
         """打开扫码相机，逐帧 yield（最多 limit 帧，用完一定释放）
