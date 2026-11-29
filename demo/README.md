@@ -435,6 +435,32 @@ python3 station_demo.py --qr 2,1,1      # 换一个扫码结果
 > 这个脚本就是"**板子该发什么、我会回什么**"的可执行版本，
 > 电控照着它对表最快；改完我们自己的代码也能拿它回归。
 
+## 6.7 对中失败时板子会做什么（V1 固件）
+
+我们回 `$AIM,<req>,FAIL` 之后，板子 `CarApp.c` 里是这样处理的：
+
+```c
+if (Result == TaskLink_Aim_Fail)
+{
+    Servo_SetSpeed(ArmYawServo, 0);
+    Mission_step = Mission_Stopped;      /* 整项任务停住 */
+    TaskLink_ReportArmDone(0);           /* 回 DONE FAIL */
+    return Result;
+}
+```
+
+**也就是说：对中失败 = 这一趟任务直接结束，不会再夹。**
+
+如果我们希望"对没对准都夹一下"（大夹爪容错），派这边加参数就行：
+
+```bash
+python3 pi_main.py /dev/ttyUSB0 --aim-fallback ok
+```
+
+这样对中没收敛时会打一行警告，但仍然回 `AIM OK` 让板子夹。
+
+---
+
 ## 7. 测试工具
 
 | 工具 | 干什么 |

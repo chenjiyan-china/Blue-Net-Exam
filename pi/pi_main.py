@@ -133,6 +133,8 @@ class PiController:
         self._lease_fail = 0          # 租约连续失败次数
         self._lease_off = False       # 放弃了租约，之后一直直连
         self._warned_no_frame = False
+        # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
+        self.aim_fallback_ok = False
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
@@ -403,12 +405,10 @@ class PiController:
             if not aimed:
                 self.log("⚠ 对中没收敛到 ±%dpx，回 AIM FAIL（目标确实是匹配的）"
                          % self.tol_px)
-            self.link.send_aim(request_id, aimed)
-            self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
+            self._finish_aim(request_id, aimed)
         else:
             # judge 模式：不做对中，直接告诉板子"可以夹"
-            self.link.send_aim(request_id, True)
-            self.state = "WAIT_DONE"
+            self._finish_aim(request_id, True)
 
     # ---------------- M3 桶口（放球时对中，不判色）----------------
     def _bucket_of(self, frame):
@@ -459,8 +459,7 @@ class PiController:
             ok = self.visual_center(finder=self._finder_bucket)
         else:
             ok = True
-        self.link.send_aim(request_id, ok)
-        self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+        self._finish_aim(request_id, ok)
 
     # ---------------- M4 转盘（两段式）----------------
     def _nearest_frustum(self, frame):
@@ -504,8 +503,7 @@ class PiController:
                 ok = self.visual_center(finder=self._finder_frustum)
             else:
                 ok = True
-            self.link.send_aim(request_id, ok)
-            self.state = "WAIT_DONE" if ok else "WAIT_STOP"
+            self._finish_aim(request_id, ok)
             return
 
         # ---- 第二段：只判颜色 ----
@@ -562,6 +560,15 @@ class PiController:
         return ok
 
     # ---------------- 视觉对中（舵机开环补偿）----------------
+    def _finish_aim(self, request_id, aimed):
+        """把对中结果发出去（统一处理 --aim-fallback）"""
+        if not aimed and self.aim_fallback_ok:
+            self.log("⚠ 对中没收敛，但 --aim-fallback ok：仍然告诉板子可以夹")
+            aimed = True
+        self.link.send_aim(request_id, aimed)
+        self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
+        return aimed
+
     def _finder_kind(self, kind, want):
         """默认的找人方式：按类型找，取最大（最近）的那个"""
         def find(frame):
@@ -752,9 +759,8 @@ class PiController:
 
         aimed = self.visual_center(finder=find)
         if not aimed:
-            self.log("⚠ 安置区对中没收敛（仍回 AIM FAIL）")
-        self.link.send_aim(request_id, aimed)
-        self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
+            self.log("⚠ 安置区对中没收敛")
+        self._finish_aim(request_id, aimed)
 
     def _as_int(self, value, default=0):
         """把串口字段安全转成 int（字段缺失/乱码时返回 default）。"""
@@ -1106,6 +1112,8 @@ def main():
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
     ap.add_argument("--tol-px", type=int, default=20, help="居中容差（像素）")
+    ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="fail",
+                    help="对中没收敛时回 FAIL（板子停任务）还是 OK（仍然夹一下）")
     ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
     args = ap.parse_args()
 
@@ -1165,6 +1173,7 @@ def main():
                         palette=palette)
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
+    ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
     if args.qr_path:
