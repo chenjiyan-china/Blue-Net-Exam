@@ -1,0 +1,4 @@
+# 运行时依赖（pip 装这些；opencv 建议用 apt 的 python3-opencv）
+pyserial>=3.5
+numpy>=1.24
+# opencv-python-headless>=4.8   # 只有在没有 apt python3-opencv 时才需要

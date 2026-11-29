@@ -1,0 +1,5 @@
+v1.8  2026-11-29
+  · 部署包整理：一键 install.sh、目录说明、测试清单
+  · 协议：扫码二进制 + RSP / AIM / ARM，工位 3（含桶口）/ 4（两段）/ 5
+  · 视觉：两路检测合并、视觉对中闭环
+  · 工具：selfcheck / cam_devices / cleanup_dev / safe_off / wifi_diag / setup_sd_protect
