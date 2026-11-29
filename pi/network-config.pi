@@ -1,0 +1,19 @@
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: true
+      dhcp6: true
+      optional: true
+  wifis:
+    wlan0:
+      dhcp4: true
+      regulatory-domain: "CN"
+      access-points:
+        # ① 原来的热点（名字里有全角括号和 emoji，有些手机的 SSID 会变）
+        "lg（😅）=💧lg（😄）":
+          password: "wuhuang1313113"
+        # ② 备选：把手机热点改成纯英文名后，把下面两行取消注释
+        # "rspi-ap":
+        #   password: "wuhuang1313113"
+      optional: true
