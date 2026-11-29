@@ -1124,17 +1124,24 @@ def main():
     if not args.port:
         ap.error("需要串口设备，或使用 --demo")
 
+    # 颜色相机设备：**不管用不用租约都先算出来**（直连兜底要用它）
+    # 之前只在 --lease 分支里算，不加 --lease 就会 UnboundLocalError
+    cam_dev = args.cam_dev
+    if cam_dev is None:
+        try:
+            from camera_conf import device_for
+            cam_dev = device_for(args.cam_role)
+        except Exception:
+            cam_dev = None
+    if cam_dev is None:
+        print("⚠ 没找到 %s 相机（cameras.json 里没绑？跑 cam_devices.py --map）"
+              % args.cam_role)
+
     lease = None
     if args.lease:
         from camera_lease import CameraLease
-        cam_dev = args.cam_dev
-        if cam_dev is None:
-            try:
-                from camera_conf import device_for
-                cam_dev = device_for(args.cam_role)
-            except Exception:
-                cam_dev = "/dev/video0"
-        lease = CameraLease(cam_dev, profile=args.profile, verbose=True)
+        lease = CameraLease(cam_dev or "/dev/video0",
+                            profile=args.profile, verbose=True)
         print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
         # 开机就预热：开流 + 丢 40 帧收敛要 4~5 秒，正好和板子跑 M1 重叠，
         # 等 M3 第一次要画面时已经就绪（不然第一次 STOP 会白等 5 秒）
@@ -1174,6 +1181,10 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    print("对中设置：mode=%s  容差 ±%dpx  对不上时=%s  最多 %d 步  相机=%s"
+          % (args.mode, args.tol_px,
+             "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
+             args.align_steps, cam_dev or "未找到"))
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
     if args.qr_path:
