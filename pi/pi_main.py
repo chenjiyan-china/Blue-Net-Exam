@@ -125,8 +125,11 @@ class PiController:
             self.link.on_state = self._on_qr_state
         except Exception:
             pass
-        self.camera = camera
+        self.camera = camera          # 占位相机（只有 --demo 用）；真机为 None
         self.lease = lease
+        self.cam_dev = None           # 颜色相机的设备节点（main 里填）
+        self._direct_cap = None       # 租约不可用时直连的 VideoCapture 缓存
+        self._warned_no_frame = False
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
@@ -239,16 +242,64 @@ class PiController:
             self.log("板子来问好，回 ACK")
 
     def _grab(self):
-        """取一帧：有租约走热流，否则用传进来的相机"""
+        """取一帧：租约热流 → 直连相机 → None
+
+        返回 None 表示**真的没有画面**（相机没插 / 被占 / 打开失败），
+        调用方必须能接受 None，不能把 None 丢给 cv2。
+        """
         if self.lease is not None:
             h = self.lease.acquire(wait_s=1.5)
-            if h is None:
-                self.log("租约没就绪，回退到直连相机")
-                return self.camera.grab() if self.camera else None
-            ok, frame = h.read()
-            h.release()
-            return frame if ok else None
-        return self.camera.grab() if self.camera else None
+            if h is not None:
+                ok, frame = h.read()
+                h.release()
+                if ok and frame is not None:
+                    return frame
+                self.log("相机租约：读到空帧")
+            else:
+                self.log("相机租约没就绪（%s），改直连相机"
+                         % getattr(self.lease, "dev", "?"))
+        if self.camera is not None:       # --demo 的占位相机
+            return self.camera.grab()
+        return self._direct_grab()
+
+    def _direct_grab(self):
+        """直连颜色相机（只在租约不可用时用，打开一次就缓存）"""
+        import cv2
+
+        if self._direct_cap is None:
+            try:
+                from camera_conf import device_for
+            except Exception as e:
+                self.log("⚠ 找不到 camera_conf: %s" % e)
+                return None
+            dev = self.cam_dev or device_for("color")
+            if dev is None:
+                self.log("⚠ 没有颜色相机：cameras.json 里 color 没绑，"
+                         "跑 cam_devices.py --map")
+                return None
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                self.log("⚠ 颜色相机打不开: %s（没插 / 被别的程序占着）" % dev)
+                return None
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            for _ in range(10):           # 丢几帧等曝光
+                cap.read()
+            self._direct_cap = (cap, dev)
+            self.log("已直连颜色相机: %s" % dev)
+
+        cap, dev = self._direct_cap
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            self.log("⚠ 颜色相机读帧失败: %s" % dev)
+            return None
+        try:
+            from camera_conf import flip_frame
+            return flip_frame(frame)
+        except Exception:
+            return frame
 
     @staticmethod
     def _to_words(palette):
@@ -275,8 +326,16 @@ class PiController:
         色板能把"黄被认成红"这类歧义纠正过来
         """
         if self._real_detect:
+            # 没有画面（相机没就绪）时按「什么都没看到」处理，绝不能丢给 cv2
+            if frame is None or not hasattr(frame, "shape"):
+                if not self._warned_no_frame:
+                    self.log("⚠ 取不到画面（相机没开？），这次按「没看到目标」算")
+                    self._warned_no_frame = True
+                return {"items": [], "bucket": None}
+            self._warned_no_frame = False
             return self.detect(frame, palette=self.palette,
                                want=want or self.target_kind)
+        # 注入的假识别（测试 / --demo）：不碰 cv2，原样丢进去
         return self.detect(frame)
 
     def on_stop(self, request_id, station, obj_index=0):
@@ -1047,9 +1106,12 @@ def main():
         else:
             print("⚠ 没读到 task.json（%s）—— 用命令行参数继续" % args.task_json)
 
-    ctrl = PiController(link, CameraStub(), None,
+    # ⚠ 真机不能传 CameraStub：它返回的是字符串，喂给 cv2 会报
+    #   "src is not a numpy array"。只有 --demo 才用占位相机。
+    ctrl = PiController(link, CameraStub() if args.demo else None, None,
                         target=(args.target, args.shape), lease=lease,
                         palette=palette)
+    ctrl.cam_dev = cam_dev
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
     if args.qr_path:
