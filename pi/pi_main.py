@@ -619,10 +619,13 @@ class PiController:
             self.link.wait_done(self.coarse_ms / 1000.0 + 1.0)
 
         # 在线估"1 像素要转多少毫秒"：不用标定，转两次就能自己算出来。
-        # 公式：est = 上次转的毫秒 / 目标实际挪了多少像素（转过头也算得对）
+        # 公式：est = 上次转的毫秒 / 目标实际挪了多少像素
         est = self.ms_per_px
+        flip = 1 if self.arm_sign > 0 else -1   # 机械方向反了就自动翻成 -1
         prev_dx = None
         prev_ms = 0
+        prev_sign = 0
+
         for step in range(1, self.align_steps + 1):
             pos = None
             width = None
@@ -649,32 +652,51 @@ class PiController:
                 self.log("对中完成：偏差 %+.0f px（第 %d 步）" % (dx, step - 1))
                 return True
 
-            # 用上一步的"没转到 / 转过头"实测更新比例
+            # ---- 用上一步的结果校准：方向对不对、每像素多少毫秒 ----
             if prev_dx is not None and prev_ms > 0:
-                moved = prev_dx - dx          # 目标往左挪了多少像素（正=往左）
+                moved = prev_dx - dx      # >0：目标往左挪了（说明我们右转了）
+                # 期望：发正速度 -> 目标左移，所以 moved 应该和 prev_sign 同号
+                # 只有"没跨过中心、而且越走越远"才算方向反；
+                # 跨过中心 = 转过头（方向没错，是步长太大），靠下面的比例学习纠正
+                crossed = (dx > 0) != (prev_dx > 0)
+                if (not crossed and moved * prev_sign < 0
+                        and abs(dx) > abs(prev_dx) + 5):
+                    flip = -flip
+                    self.log("⚠ 方向反了（偏差 %.0f→%.0f px），自动翻转 -> %s"
+                             % (prev_dx, dx, "反着转" if flip < 0 else "正着转"))
+                    est = self.ms_per_px        # 之前的比例是脏的，重新学
+                    prev_dx = None
+                    continue                    # 这一步不转，先把方向定下来
                 if abs(moved) >= 3:
                     measured = prev_ms / abs(moved)
-                    measured = max(0.05, min(measured, 20.0))
+                    measured = max(0.05, min(measured, 50.0))
                     if abs(measured - est) > est * 0.15:
-                        self.log("对中：实测 1px≈%.2fms（原来按 %.2f），改用实测值"
+                        self.log("对中：实测 1px≈%.2fms（原来按 %.2f）"
                                  % (measured, est))
                     est = measured
 
-            ms = int(round(abs(dx) * est * 0.9))   # 0.9 留点余量，防振荡
-            ms = max(25, min(ms, self.fine_ms))
-            prev_dx, prev_ms = dx, ms
-            # 方向约定：目标在画面右侧(dx>0) -> 正速度（右转）
-            #           目标在画面左侧(dx<0) -> 负速度（左转）
-            # 板子 ArmYawLeftSpeed = -50，和这里一致；接线反了用 --arm-sign -1
-            sign = 1 if dx > 0 else -1
-            self.log("对中第 %d 步：偏差 %+.0f px -> 转 %d ms"
-                     % (step, dx, ms))
-            ok, _ = self.link.send_arm("Y", sign * self.arm_speed * self.arm_sign,
-                                       ms)
+            # ---- 算这一步转多久 ----
+            ms = int(round(abs(dx) * est * 0.9))   # 0.9 留余量，防振荡
+            cap = self.fine_ms if abs(dx) <= 100 else max(self.fine_ms, 400)
+            if prev_sign == 0:                    # 方向还没验证过，第一脚保守点
+                cap = self.fine_ms
+            ms = max(25, min(ms, cap))
+
+            sign = (1 if dx > 0 else -1) * flip
+            prev_dx, prev_ms, prev_sign = dx, ms, sign
+
+            self.log("对中第 %d 步：偏差 %+.0f px -> 转 %d ms（%s）"
+                     % (step, dx, ms, "右" if sign > 0 else "左"))
+            ok, _ = self.link.send_arm("Y", sign * self.arm_speed, ms)
             if not ok:
                 self.log("对中：ARM 没收到 ACK")
                 return False
             self.link.wait_done(ms / 1000.0 + 0.8)
+
+            # 转完等画面刷新（否则下一帧还是转之前的，会把比例学坏）
+            time.sleep(0.06)
+            for _ in range(2):
+                self._grab()
 
         self.log("对中：%d 步还没收敛，放弃" % self.align_steps)
         return False

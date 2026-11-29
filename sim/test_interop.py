@@ -240,7 +240,7 @@ def test_arm_fields():
         check("ARM 5 个字段", len(f) == 3, str(f))
         check("轴 Y", f[0] == "Y", str(f))
         check("速度带符号且非零", f[1].lstrip("-").isdigit() and int(f[1]) != 0, str(f))
-        check("时长 <= fine_ms", int(f[2]) <= ctrl.fine_ms, str(f[2]))
+        check("时长 <= 400ms 上限", int(f[2]) <= 400, str(f[2]))
         check("方向为正（目标在右）", int(f[1]) > 0, str(f[1]))
 
 
