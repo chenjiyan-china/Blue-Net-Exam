@@ -449,15 +449,23 @@ if (Result == TaskLink_Aim_Fail)
 }
 ```
 
-**也就是说：对中失败 = 这一趟任务直接结束，不会再夹。**
+**但是派这边默认不会让它收到 FAIL**：默认参数 `--aim-fallback ok`，
+对中没收敛时打一行警告，仍然回 `AIM OK` 让板子夹一下（大夹爪容错）。
 
-如果我们希望"对没对准都夹一下"（大夹爪容错），派这边加参数就行：
-
-```bash
-python3 pi_main.py /dev/ttyUSB0 --aim-fallback ok
+```text
+[Pi] 对中：连续 3 帧看不到目标，放弃
+[Pi] ⚠ 对中没收敛，但 --aim-fallback ok：仍然告诉板子可以夹
+TX $AIM,167,3,OK*..
 ```
 
-这样对中没收敛时会打一行警告，但仍然回 `AIM OK` 让板子夹。
+想让板子在没对准时**停住**（老行为）：
+
+```bash
+python3 pi_main.py /dev/ttyUSB0 --aim-fallback fail
+```
+
+居中容差默认也放宽了：`--tol-px 50`（±50 像素以内就算对准），
+想更严就 `--tol-px 20`。
 
 ---
 

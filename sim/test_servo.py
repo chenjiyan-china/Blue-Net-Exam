@@ -175,9 +175,10 @@ def test_on_stop_flow():
 
 
 def test_aim_fail():
-    print("\n[7] 是目标但对不中：RSP YES + AIM FAIL（两个语义分开）")
+    print("\n[7] 是目标但对不中 + --aim-fallback fail：RSP YES + AIM FAIL")
     link = FakeLink()
     ctrl = make_ctrl(link, 10000)      # 偏太多，10 步收不住
+    ctrl.aim_fallback_ok = False       # 显式要求"没对准就报 FAIL"
     ctrl.on_stop(9, 3, 1)
     check("RSP 仍是 YES（目标确实匹配）",
           getattr(link, "last_judge", (0, None))[1] is True,
@@ -186,6 +187,19 @@ def test_aim_fail():
           getattr(link, "last_aim", (0, None))[1] is False,
           str(getattr(link, "last_aim", None)))
 
+
+
+def test_aim_fallback_ok():
+    print("\n[8] --aim-fallback ok（默认）：对不中也回 AIM OK，让板子盲夹")
+    link = FakeLink()
+    ctrl = make_ctrl(link, 10000)      # 同样收不住
+    ctrl.aim_fallback_ok = True
+    ctrl.on_stop(10, 3, 1)
+    check("RSP 是 YES", getattr(link, "last_judge", (0, None))[1] is True,
+          str(getattr(link, "last_judge", None)))
+    check("AIM 仍然是 OK（盲夹）",
+          getattr(link, "last_aim", (0, None))[1] is True,
+          str(getattr(link, "last_aim", None)))
 
 def main():
     print("=" * 56)
@@ -198,6 +212,7 @@ def main():
     test_step_limit()
     test_on_stop_flow()
     test_aim_fail()
+    test_aim_fallback_ok()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

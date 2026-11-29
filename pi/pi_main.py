@@ -105,7 +105,7 @@ class PiController:
     coarse_ms            第一次粗转毫秒（0=不做，交给板子先转）        0
     fine_ms              单次微调最长毫秒（越小越稳、步数越多）          120
     ms_per_px            标定值：横向 1 像素 ≈ 转多少毫秒              1.2
-    tol_px               居中容差（±像素以内算对准）                   20
+    tol_px               居中容差（±像素以内算对准）                   50
     align_steps          最多微调几步（防死循环）                      10
     ===================  ===========================================  ============
 
@@ -134,7 +134,7 @@ class PiController:
         self._lease_off = False       # 放弃了租约，之后一直直连
         self._warned_no_frame = False
         # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
-        self.aim_fallback_ok = False
+        self.aim_fallback_ok = True
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
@@ -164,7 +164,7 @@ class PiController:
         self.coarse_ms = 0       # 第一次粗转（0=不做，交给板子先转到位）
         self.fine_ms = 120       # 单次微调时的最大时长
         self.ms_per_px = 1.2     # 标定值：横向 1 像素 ≈ 多少 ms 的转动
-        self.tol_px = 20         # 居中容差
+        self.tol_px = 50         # 居中容差
         self.align_steps = 10    # 最多微调几步
 
         self.verbose = verbose
@@ -1111,9 +1111,9 @@ def main():
                     help="单次微调最长毫秒数（越小越稳但步数多）")
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
-    ap.add_argument("--tol-px", type=int, default=20, help="居中容差（像素）")
-    ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="fail",
-                    help="对中没收敛时回 FAIL（板子停任务）还是 OK（仍然夹一下）")
+    ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
+    ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
+                    help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
     ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
     args = ap.parse_args()
 
