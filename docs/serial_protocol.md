@@ -215,6 +215,21 @@ $CLEAR,<seq>,<req_seq>,<x>,<y>,<z>,<conf>*CC
 
 ---
 
+## 2.8.4 开机握手 `HELLO`（v1.8）
+
+V1 完整固件由**控制板主动**发握手：
+
+```
+板 → Pi    $HELLO,<seq>,1,1*CC
+Pi → 板    $ACK,<piseq>,<seq>*CC
+```
+
+- 板子每 **1 秒**重发一次，直到 `Received ACK` 里第 3 个字段等于它的 HELLO 序号
+- 握手完成前 `TaskLink_HandshakeReady()` 返回 0，`CarApp` 的 M1 流程会一直等
+- 派这边：`SerialLink.poll()` 收到任何业务帧（含 HELLO）**立即回 ACK**
+
+---
+
 ## 2.8.5 对中结果 `AIM`（v1.6）
 
 **"识别成功"和"对中成功"分开报**，不要混成一个 YES：

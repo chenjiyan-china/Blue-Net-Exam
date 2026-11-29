@@ -247,6 +247,30 @@ import serial_link as sl  # noqa: E402
 check("S_AT_TASK=1 对上", sl.S_AT_TASK == 1, str(sl.S_AT_TASK))
 check("S_SCAN=3 对上", sl.S_SCAN == 3, str(sl.S_SCAN))
 
+
+# ---------------- 7. 开机握手（V1 完整固件新增）----------------
+print("\n[7] 开机握手：板子发 HELLO，我们必须在下一拍回 ACK")
+
+from serial_link import SerialLink, make_fake_pair, checksum  # noqa: E402
+a, b = make_fake_pair()
+pi = SerialLink(a)
+body = "HELLO,7,1,1"
+b.write(("$%s*%02X\r\n" % (body, checksum(body.encode()))).encode())
+import time as _t  # noqa: E402
+end = _t.time() + 0.3
+got = []
+while _t.time() < end:
+    got.extend(pi.poll())
+    _t.sleep(0.01)
+back = b.read().decode("ascii", "replace")
+check("HELLO 交给了业务层", any(m.type == "HELLO" for m in got),
+      str([m.type for m in got]))
+check("回了 ACK 且第 3 字段=HELLO 序号",
+      "$ACK," in back and back.strip().endswith(",7") or ",7*" in back, back.strip())
+check("HELLO 是 4 个字段（含 1,1）",
+      [m for m in got if m.type == "HELLO"][0].fields == ["1", "1"]
+      if got else False)
+
 print("\n" + "=" * 64)
 print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
 print("=" * 64)

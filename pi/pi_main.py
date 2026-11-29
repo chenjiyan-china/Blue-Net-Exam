@@ -193,8 +193,7 @@ class PiController:
         
         板子发来的每条消息都会在这里被分派；二进制帧走 on_state 回调。"""
         for m in self.link.poll():
-            if m.type not in ("ACK", "NAK"):
-                self.link.ack(m.seq)
+            # ACK 已经在链路层回过了（poll 里统一处理），这里只管业务
             self.on_message(m)
         self.link.heartbeat()
         time.sleep(timeout)

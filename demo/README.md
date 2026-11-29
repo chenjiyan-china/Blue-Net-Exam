@@ -68,6 +68,39 @@ $STOP,11,7,3,2*2E\r\n
 
 ---
 
+## 2.5 开机握手（V1 完整固件有，demo 固件没有）
+
+V1 完整固件上电后**板子先开口**：每 1 秒发一次 `HELLO`，直到收到对应的 ACK：
+
+```text
+板 → Pi    $HELLO,1,1,1*CC        ← 板子：我起来了（每秒重发，直到收到 ACK）
+Pi → 板    $ACK,1,1*CC            ← 派：收到（第 3 个字段必须是 HELLO 的序号）
+```
+
+板子那边的判定（`TaskLink.c`）：
+
+```c
+if (strcmp(fields[0], "ACK") == 0)
+{
+    if (hello_sequence != 0U && count == 3U &&
+        ReadNumber(fields[2], &ack_sequence) == hello_sequence)
+    {
+        handshake_ready = 1U;      /* 握手完成 */
+    }
+```
+
+**没握手成功，车根本不会动** —— `CarApp.c` 的 M1 流程会卡在这里：
+
+```c
+if (TaskLink_HandshakeReady() == 0U) return;     /* 一直等 */
+TaskLink_RequestScan();
+```
+
+> 派这边已经自动处理：**收到任何业务帧（含 HELLO）立刻回 ACK**。
+> 验证：`python3 station_demo.py` 或者直接看串口上的 `$ACK`。
+
+---
+
 ## 3. 全部消息
 
 ### 3.1 控制板 → 树莓派

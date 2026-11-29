@@ -75,6 +75,11 @@ class McuSim:
         self.aims = []              # 收到的 AIM（对中结果）
         self._arm_done_at = 0.0     # 模拟"动作做完"的时刻
         self.drop_next = 0          # 模拟丢包：>0 时下一条不 ACK
+        # 板子自己决定 ACK 时机（要能模拟丢包），所以关掉链路层的自动 ACK
+        try:
+            self.link.auto_ack = False
+        except AttributeError:
+            pass
         self.running = False
         self._thread = None
 
@@ -92,7 +97,8 @@ class McuSim:
     def _loop(self):
         while self.running:
             for m in self.link.poll():
-                if self.drop_next > 0 and m.type != "HB":
+                # 只丢"业务帧"：ACK/NAK/HB 不算（Pi 回给我们的 ACK 不该吃掉丢包次数）
+                if self.drop_next > 0 and m.type not in ("HB", "ACK", "NAK"):
                     self.drop_next -= 1
                     if self.verbose:
                         print("[MCU] 模拟丢包，不 ACK:", m.type, m.seq)

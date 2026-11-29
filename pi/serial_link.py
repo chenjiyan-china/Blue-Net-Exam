@@ -311,6 +311,10 @@ class SerialLink:
         # 帧级实时打印（现场看对话用；--trace 打开）
         self.trace = False
 
+        # 收到业务帧就自动回 ACK（V1 板子的 HELLO 握手依赖这个）。
+        # 模拟器（stm32_sim）会关掉它，自己决定什么时候 ACK。
+        self.auto_ack = True
+
         self.stats = {"tx": 0, "rx": 0, "crc_err": 0,
                       "timeout": 0, "retry": 0, "dup": 0, "resync": 0,
                       "qr_rx": 0}
@@ -396,6 +400,9 @@ class SerialLink:
                     self.stats["dup"] += 1
                     self.ack(msg.seq)
                     continue
+                # 业务帧：**第一帧就要 ACK**（V1 的 HELLO 握手靠这个）
+                if self.auto_ack:
+                    self.ack(msg.seq)
                 out.append(msg)
                 continue
 
@@ -578,6 +585,10 @@ class SerialLink:
                 if msg.type == "NAK" and msg.field(0) == str(seq):
                     return None
                 if msg.type not in ("HB",):
+                    # 等自己 ACK 的这段时间里，对端发来的业务帧也要回 ACK
+                    # （V1 板子的 HELLO 每秒重发，不能拖到握手结束才理它）
+                    if self.auto_ack:
+                        self.ack(msg.seq)
                     self._pending.append(msg)
             time.sleep(0.002)
         return False
