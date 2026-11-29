@@ -308,6 +308,9 @@ class SerialLink:
         self._seen = OrderedDict()
         self.dedup_hits = 0
 
+        # 帧级实时打印（现场看对话用；--trace 打开）
+        self.trace = False
+
         self.stats = {"tx": 0, "rx": 0, "crc_err": 0,
                       "timeout": 0, "retry": 0, "dup": 0, "resync": 0,
                       "qr_rx": 0}
@@ -358,6 +361,7 @@ class SerialLink:
                 self.stats["rx"] += 1
                 self.stats["qr_rx"] += 1
                 self.last_rx = time.time()
+                self._trace("RX", frame.hex(" ").upper())
                 self._on_binary(frame[2], frame[3], frame[5:5 + ln])
                 continue
 
@@ -441,15 +445,35 @@ class SerialLink:
         """清空去重表（重启一轮任务、或对端换了序号时调用）。"""
         self._seen.clear()
 
+    # ---------- 实时打印 ----------
+    def _trace(self, direction, text):
+        """把一帧原样打到终端（trace 打开时）
+
+        形如::
+
+            12:34:56.789  TX  $RSP,51,7,YES*01
+            12:34:56.812  RX  $STOP,12,7,3,1*2D
+            12:34:57.001  RX  AA 55 20 04 03 03 00 00 78
+        """
+        if not self.trace:
+            return
+        stamp = time.strftime("%H:%M:%S")
+        ms = int((time.time() % 1) * 1000)
+        print("%s.%03d  %s  %s" % (stamp, ms, direction, text))
+
     # ---------- 发送 ----------
     def send(self, mtype, *fields):
         """发一条 ASCII 帧（不等 ACK），返回本帧序号。
         
         要保证送达就用 ``send_reliable()``；心跳这种丢了也无所谓的用这个。"""
         seq = self._next_seq()
+        frame = build_frame(mtype, seq, fields)
         with self._tx_lock:
-            self.tr.write(build_frame(mtype, seq, fields))
+            self.tr.write(frame)
             self.stats["tx"] += 1
+        text = frame.decode("ascii", "replace").strip()
+        if not text.startswith("$HB"):
+            self._trace("TX", text)
         return seq
 
     def send_result(self, req_seq, code, items):

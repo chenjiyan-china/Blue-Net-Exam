@@ -454,7 +454,11 @@ class PiController:
         return (it["cx"], it["cy"]) if it else None
 
     def _match(self, kind, want, station=0):
-        """拍几帧投票：眼前这个东西是不是目标色"""
+        """拍几帧投票：眼前这个东西是不是目标色
+
+        每一帧的结果都会打出来（`判色：第 1 帧 red`），方便现场看
+        "是没找到目标" 还是 "找到了但颜色不对"。
+        """
         votes = []
         for _ in range(max(self.frames, 1)):
             frame = self._grab()
@@ -755,21 +759,29 @@ class PiController:
             reader = mod.Reader(budget_ms=self.qr_ms,
                                 votes=self.qr_votes, window=5)
 
+        self.log("扫码：开始取帧（最多 %d 帧，每帧预算 %d ms）"
+                 % (self.qr_tries, self.qr_ms))
         code = detail = None
         info = {}
+        tried = 0
         for frame in self._qr_frames(self.qr_tries):
+            tried += 1
             if reader is not None:
                 code, detail, info = reader.read(frame)
             else:                                # 老版本只有 decode()
                 code = mod.decode(frame, self.qr_ms)
                 detail = mod.Voter.parse(code) if code else None
+            stage = info.get("stage") if isinstance(info, dict) else "?"
+            self.log("扫码：第 %d 帧 -> %s" % (tried, stage or "?"))
             if code and detail:
                 break
 
         if not code or not detail:
             stage = info.get("stage") if isinstance(info, dict) else "?"
-            self.log("没扫到二维码（%s）" % stage)
+            self.log("❌ 没扫到二维码（试了 %d 帧，最后状态 %s）" % (tried, stage))
             return False
+        self.log("✅ 扫码成功：%r -> a=%s b=%s c=%s"
+                 % (code, detail[0], detail[1], detail[2]))
 
         a, b, c = (int(detail[0]), int(detail[1]), int(detail[2]))
         cols = from_codes(a, b, c)
@@ -931,6 +943,10 @@ def main():
                     help="任务1（二维码）写出的颜色文件，默认 task.json")
     ap.add_argument("--no-task-json", action="store_true",
                     help="不读 task.json，完全用命令行参数")
+    ap.add_argument("--trace", dest="trace", action="store_true", default=True,
+                    help="实时打印每一帧收发（默认开）")
+    ap.add_argument("--no-trace", dest="trace", action="store_false",
+                    help="关掉帧级打印，只看结果")
     ap.add_argument("--qr-path", default=None,
                     help="队友 pi_vision 的目录（默认 ~/projects/qr_zone）")
     ap.add_argument("--qr-dev", default=None, help="扫码相机（默认按 qr 角色取）")
@@ -1008,6 +1024,9 @@ def main():
     ctrl.align_steps = args.align_steps
     if task_colors.get("ball"):
         ctrl.target_word = task_colors["ball"]
+    link.trace = args.trace
+    if args.trace:
+        print("帧级打印已开（TX/RX 每帧一行），不想看就加 --no-trace")
     print("主控启动（V1 协议：扫码二进制 + 识别 YES/NO）")
     print("目标 %s/%s，色板 %s，租约 %s"
           % (args.target, args.shape, ctrl.palette or "等扫码",
