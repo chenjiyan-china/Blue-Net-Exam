@@ -170,7 +170,9 @@ def detect_balls_v2(frame, min_area, sat_min=55, val_min=50, circ_min=0.55,
     cnts, _ = cv2.findContours(smask, cv2.RETR_EXTERNAL,
                                cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
-        return []
+        # ⚠ 必须和下面的返回约定一致：with_shapes 时要给三元组，
+        #   否则调用方 vision._from_v2 解包会 ValueError（空画面必崩）
+        return ([], smask, []) if with_shapes else []
 
     out = []
     for c in cnts:

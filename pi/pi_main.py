@@ -75,10 +75,16 @@ class CameraStub:
         return "frame%d" % self.n
 
 
-def vision_detect(frame, palette=None, want=None):
-    """真实识别：一帧 → {"items": [...], "bucket": {...}}"""
+def vision_detect(frame, palette=None, want=None, with_bucket=False,
+                  min_area=300):
+    """真实识别：一帧 → {"items": [...], "bucket": {...}}
+
+    ⚠ with_bucket 必须一路透传到 detect_scene —— 之前漏了这个参数，
+      导致桶口对中**从来没真正检测过桶**（永远返回 None）。
+    """
     from vision import detect_scene
-    return detect_scene(frame, palette=palette, want=want)
+    return detect_scene(frame, palette=palette, want=want,
+                        with_bucket=with_bucket, min_area=min_area)
 
 
 # ---------------- 主控 ----------------
@@ -136,6 +142,7 @@ class PiController:
         # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
         self.aim_fallback_ok = True
         # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
+        self.min_area = 300           # 检测最小面积（像素）
         self.bucket_sweep_ms = 250
         self.bucket_sweep_rounds = 2
         self.detect = detect or vision_detect
@@ -358,7 +365,8 @@ class PiController:
                 return {"items": [], "bucket": None}
             self._warned_no_frame = False
             return self.detect(frame, palette=self.palette,
-                               want=want or self.target_kind)
+                               want=want or self.target_kind,
+                               min_area=self.min_area)
         # 注入的假识别（测试 / --demo）：不碰 cv2，原样丢进去
         return self.detect(frame)
 
@@ -423,17 +431,49 @@ class PiController:
         try:
             if self._real_detect:
                 sc = self.detect(frame, palette=self.palette, want="ball",
-                                 with_bucket=True)
+                                 with_bucket=True, min_area=self.min_area)
             else:
                 sc = self.detect(frame)
-        except TypeError:
-            sc = self.detect(frame)
+        except TypeError:                 # 老版本 detect 不认 with_bucket
+            try:
+                sc = self.detect(frame)
+            except Exception as e:
+                self.log("桶检测异常: %s" % e)
+                return None
+        except Exception as e:
+            self.log("桶检测异常: %s" % e)
+            return None
         return (sc or {}).get("bucket")
 
     def _finder_bucket(self, frame):
         """给对中循环用：返回桶口中心"""
         b = self._bucket_of(frame)
         return (b["cx"], b["cy"]) if b else None
+
+    def _bucket_diag(self, frame):
+        """桶没找到时，把"看到几个黑块、多大"打出来，方便判断该调哪个阈值"""
+        if frame is None or not self._real_detect:
+            return
+        try:
+            from bucket import detect_bucket
+            cands = detect_bucket(frame, min_area=self.min_area)
+        except TypeError:
+            try:
+                cands = detect_bucket(frame)
+            except Exception as e:
+                self.log("桶检测异常: %s" % e)
+                return
+        except Exception as e:
+            self.log("桶检测异常: %s" % e)
+            return
+
+        if not cands:
+            self.log("桶诊断：0 个黑色候选 —— 画面里没有够黑的圆筒"
+                     "（阈值 DARK_V<=75、面积>=%d）" % self.min_area)
+            return
+        best = max(cands, key=lambda c: c.get("area", 0))
+        self.log("桶诊断：%d 个候选，最大 面积=%d 圆形度=%.2f —— 被闸门挡了？"
+                 % (len(cands), best.get("area", 0), best.get("circ", 0.0)))
 
     def _look_around(self, finder, label="搜索"):
         """左右摆动找目标：+a / -2a / +2a / -a 一轮，最后回到原位
@@ -482,6 +522,9 @@ class PiController:
             bucket = self._bucket_of(frame)
             if bucket:
                 break
+
+        if not bucket:
+            self._bucket_diag(self._grab())
 
         if bucket:
             self.log("桶口对中：桶在 (%d,%d) r=%d conf=%s"
@@ -1182,6 +1225,8 @@ def main():
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
     ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
+    ap.add_argument("--min-area", type=int, default=300,
+                    help="检测最小面积（像素），目标远/小就调小，默认 300")
     ap.add_argument("--bucket-sweep-ms", type=int, default=250,
                     help="找不到桶时左右摆动一步多少 ms（0=不搜，默认 250）")
     ap.add_argument("--bucket-sweep-rounds", type=int, default=2,
@@ -1256,6 +1301,7 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.min_area = args.min_area
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对不上时=%s  最多 %d 步  相机=%s"

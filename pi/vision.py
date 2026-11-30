@@ -68,8 +68,13 @@ SHAPE_CODE = {"ball": "B", "frustum": "F"}
 
 def _from_v2(frame, min_area, sat_min, val_min):
     """第一路：先按饱和度找球，再在球内定色（抗反光，但怕"彩色背景"）"""
-    dets, mask, cnts = detect_balls_v2(frame, min_area, sat_min=sat_min,
-                                       val_min=val_min, with_shapes=True)
+    ret = detect_balls_v2(frame, min_area, sat_min=sat_min,
+                          val_min=val_min, with_shapes=True)
+    # 防御：万一某条返回路径没按约定给三元组，也不要让整帧崩掉
+    if isinstance(ret, tuple) and len(ret) == 3:
+        dets, mask, cnts = ret
+    else:
+        dets, mask, cnts = (ret or []), None, []
     items = []
     for det, c in zip(dets, cnts):
         color, x, y, r, area, hsv_mean = det
@@ -193,7 +198,19 @@ def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
     if with_bucket:
         cands = detect_bucket(frame)
         if cands:
-            d = cands[0]
+            # 桶是"立在地上、在车前"的东西：优先选**画面下半部、靠近中间**的，
+            # 别被右上角的阴影/黑线抢走（实测直接取 cands[0] 会选到角落的阴影）
+            H, W = frame.shape[0], frame.shape[1]
+            low = [c for c in cands if c["cy"] > H * 0.35]
+            pool = low or cands
+
+            def score(c):
+                near_center = 1.0 - abs(c["cx"] - W / 2.0) / (W / 2.0)
+                lower = min(max((c["cy"] / float(H) - 0.35) / 0.65, 0.0), 1.0)
+                size = min(c["area"] / 20000.0, 1.0)
+                return 0.5 * near_center + 0.3 * lower + 0.2 * size
+
+            d = max(pool, key=score)
             bucket = {"cx": d["cx"], "cy": d["cy"], "r": d["r"],
                       "w": d["w"], "h": d["h"], "area": d["area"],
                       "conf": int(d["conf"])}
