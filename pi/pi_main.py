@@ -185,9 +185,13 @@ class PiController:
         self.ready = False
 
     def log(self, *a):
-        """打一条带 [Pi] 前缀的日志（verbose=False 时静默）。"""
+        """打一条带 [Pi] 前缀的日志（verbose=False 时静默）。
+
+        前面加时间戳：现场排查时要能分清哪行是刚才的，
+        以前没有时间，日志看起来全是重复。
+        """
         if self.verbose:
-            print("[Pi]", *a)
+            print("[%s] [Pi]" % time.strftime("%H:%M:%S"), *a, flush=True)
 
     # ---------- 启动握手 ----------
     def handshake(self, retries=None):
@@ -256,7 +260,18 @@ class PiController:
             # 板子先开机、反过来问我们 —— 回 ACK 已经自动发过了
             self.log("板子来问好，回 ACK")
 
+    def _check_camera_error(self):
+        """相机打不开时，只提示一次，别每帧都刷屏。"""
+        lease = getattr(self, "lease", None)
+        if lease is None:
+            return
+        err = getattr(lease, "last_error", None)
+        if err and err != getattr(self, "_cam_err_logged", None):
+            self._cam_err_logged = err
+            self.log("⚠ 相机有问题：%s" % err)
+
     def _grab(self):
+        self._check_camera_error()
         """取一帧：租约热流 → 直连相机 → None
 
         返回 None 表示**真的没有画面**（相机没插 / 被占 / 打开失败），
@@ -388,7 +403,7 @@ class PiController:
         # station 用的是**板子的锚点编号**（M3/M4/M5），不是"第几个任务"：
         #   3 = M3 排爆球（任务2）   4 = M4 圆台（任务3）   5 = M5 安置区（任务4）
         if station == 5:
-            self.on_zone_stop(request_id)
+            self.on_zone_stop(request_id, obj_index)
             return
         if station == 4:
             # M4 转盘会转，分两段：idx=0 先对中最新的圆台（不判色）
@@ -832,16 +847,22 @@ class PiController:
             return None
         return zone_mod.pick(res, want_id)
 
-    def on_zone_stop(self, request_id):
-        """工位 5（板子 M5 = 安置区，任务 4）：找 C 号环 → 对中 → RSP YES + AIM OK
+    def on_zone_stop(self, request_id, obj_index=0):
+        """工位 5（板子 M5 = 安置区）
 
-        环里那颗小球由板子 M5 自己拱开（它本来就有清障动作），
-        所以这里只要"把哪只环告诉它" —— 通过对中实现，不需要坐标标定。
+        现在的流程是"车停三次、每次看一个球"：每个位置只回答一个问题 ——
+        眼前这个球，是不是二维码第三位 C 要的那个颜色。
+
+        所以不用找环、不用 pick：球贴得近时环只剩一条细边，霍夫会把它
+        当成半径 6、7 像素的小圆，取到错的位置。按颜色找色块反而稳。
+
+        回两帧：
+            RSP YES/NO   —— 这个位置是不是目标区
+            AIM OK/FAIL  —— 对中好了没有
         """
         mod = self._zone_module()
         if mod is None:
-            self.log("⚠ 找不到队友的安置区模块 pi_vision.zone"
-                     "（--qr-path 指到 ~/projects/qr_zone）")
+            self.log("⚠ 找不到队友的安置区模块 pi_vision.zone")
             self.link.send_judge(request_id, False)
             return
         zone_mod, cfg_mod = mod
@@ -853,6 +874,50 @@ class PiController:
             self.link.send_judge(request_id, False)
             return
 
+        color_of = {1: "red", 2: "blue", 3: "black"}
+        want = color_of.get(want_id)
+        # 板子对 M5 的 object_index 恒发 0（M5RingCount=3 是板子自己数的），
+        # 所以这里自己记一个，日志好看
+        self._zone_round = getattr(self, "_zone_round", 0) + 1
+        self.log("安置区：第 %d 次询问，目标颜色 %s（C=%d）"
+                 % (self._zone_round, want, want_id))
+
+        judge_here = getattr(zone_mod, "judge_here", None)
+        if judge_here is None:
+            self.log("⚠ pi_vision.zone 没有 judge_here，退回找环的老逻辑")
+            return self._zone_stop_by_ring(request_id, zone_mod, cfg, want_id)
+
+        yes = False
+        info = {}
+        for frame in self._frames(max(self.frames, 2)):
+            yes, info = judge_here(frame, cfg, want)
+            if yes:
+                break
+        self.log("  判定 %s —— %s"
+                 % ("YES" if yes else "NO", info.get("reason", "")))
+        self.link.send_judge(request_id, yes)
+
+        if not yes:
+            # 这个位置不是目标区，板子会开去下一个位置再问
+            self.state = "WAIT_STOP"
+            return
+
+        if self.mode != "servo":
+            self.link.send_aim(request_id, True)
+            self.state = "WAIT_DONE"
+            return
+
+        def find(f):
+            ok, inf = judge_here(f, cfg, want)
+            return (inf["cx"], inf["cy"]) if ok else None
+
+        aimed = self.visual_center(finder=find)
+        if not aimed:
+            self.log("⚠ 安置区对中没收敛")
+        self._finish_aim(request_id, aimed)
+
+    def _zone_stop_by_ring(self, request_id, zone_mod, cfg, want_id):
+        """老路子：找环 + pick（judge_here 不可用时兜底）"""
         zone = None
         for frame in self._frames(max(self.frames, 2)):
             zone = self._zone_ring(zone_mod, cfg, want_id, frame)
@@ -864,9 +929,8 @@ class PiController:
             self.state = "WAIT_STOP"
             return
 
-        self.log("安置区 %d 号环 (%d,%d) r=%d %s"
-                 % (want_id, zone["cx"], zone["cy"], zone["r"],
-                    "环里有球" if zone.get("has_ball") else "空环"))
+        self.log("安置区 %d 号环 (%d,%d) r=%d"
+                 % (want_id, zone["cx"], zone["cy"], zone["r"]))
         self.link.send_judge(request_id, True)
 
         if self.mode != "servo":

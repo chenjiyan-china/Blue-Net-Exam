@@ -125,12 +125,20 @@ class CameraLease:
         self._last_use = time.time()
         self._uses = 1
         self.stats = {"warm": 0, "open_fail": 0, "frames": 0, "expire": 0}
+        self.last_error = None       # 相机打不开时记一句原因，给上层打印
 
     # ---------- 打开相机 ----------
     def _default_opener(self):
         import cv2
-        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2)
+        try:
+            cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2)
+        except Exception as e:
+            # 相机被别的进程占着、设备拔了、驱动坏了 —— cv2 会直接抛异常。
+            # 以前不接住，异常从后台线程里穿出去，整个进程 SIGABRT。
+            self.last_error = "打开 %s 失败: %s" % (self.dev, e)
+            return None
         if not cap.isOpened():
+            self.last_error = "%s 打不开（被占用？线松了？）" % self.dev
             cap.release()
             return None
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -151,6 +159,23 @@ class CameraLease:
 
     # ---------- 后台线程 ----------
     def _worker(self):
+        """后台取帧线程的壳：出什么异常都别让它穿出去。
+
+        线程里没接住的异常会把进程带崩（OpenCV 那边会打
+        "FATAL: exception not rethrown" 然后 SIGABRT），
+        所以这里统一兜住，记一句原因就退出。
+        """
+        try:
+            self._worker_body()
+        except BaseException as e:          # noqa: BLE001 —— 兜底，不能让它穿出去
+            self.last_error = "取帧线程异常: %s" % e
+            self.stats["open_fail"] += 1
+            with self._lock:
+                self._ready = False
+            if self.verbose:
+                print("[租约] 取帧线程退出:", e)
+
+    def _worker_body(self):
         """后台取帧线程：一直读 cap.read()，把最新一帧存进 self._latest。
         
         只在状态是"运行中"时取帧；空闲超时后自己关相机、退出线程。"""
