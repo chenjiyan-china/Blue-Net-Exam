@@ -272,25 +272,29 @@ check("HELLO 是 4 个字段（含 1,1）",
       if got else False)
 
 
-# ---------------- 8. 锥度抖动不该把球丢掉 ----------------
-print("\n[8] 球的锥度在 1.0 附近抖（1.03~1.17），不能被判成圆台而丢掉")
+# ---------------- 8. 球的锥度乱抖也不能丢 ----------------
+print("\n[8] 球的 taper 实测 0.94~3.5 乱抖，球任务里不能被形状过滤掉")
 try:
     sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "pi")))
     import vision
-    items = [
+    raw = [
         {"color": "green", "kind": "frustum", "shape": "F", "taper": 1.174},
+        {"color": "green", "kind": "other", "shape": "?", "taper": 3.50},
         {"color": "red", "kind": "frustum", "shape": "F", "taper": 0.70},
     ]
-    as_ball = vision.filter_want([dict(i) for i in items], "ball")
-    check("taper=1.17 的绿球仍算球",
-          any(i["color"] == "green" and i["kind"] == "ball" for i in as_ball),
-          str([(i["color"], i["kind"]) for i in as_ball]))
-    check("真圆台(taper 0.7)不会被算成球",
-          not any(i["color"] == "red" for i in as_ball),
-          str([(i["color"], i["kind"]) for i in as_ball]))
-    as_frustum = vision.filter_want([dict(i) for i in items], "frustum")
-    check("查圆台时两个都在（球会被当圆台兜底）",
-          len(as_frustum) == 2, str(len(as_frustum)))
+    balls = vision.filter_want([dict(i) for i in raw], "ball")
+    check("want=ball 时全部保留（不看形状）", len(balls) == 3, str(len(balls)))
+    check("全部被标成 ball",
+          all(i["kind"] == "ball" and i["shape"] == "B" for i in balls),
+          str([(i["color"], i["kind"]) for i in balls]))
+    check("颜色没被改", [i["color"] for i in balls] == ["green", "green", "red"],
+          str([i["color"] for i in balls]))
+
+    fr = vision.filter_want([dict(i) for i in raw], "frustum")
+    check("want=frustum 时只留圆台(taper 0.7 与 1.174)",
+          len(fr) == 2, str([(i["color"], i.get("taper")) for i in fr]))
+    check("taper=3.5 的畸形块两边都不收",
+          all(i.get("taper") != 3.5 for i in fr), str(len(fr)))
 except ModuleNotFoundError:
     print("  （本机没有 cv2，跳过；派上会跑）")
 

@@ -642,8 +642,9 @@ class PiController:
             if not items:
                 votes.append(False)
                 continue
-            near = max(items, key=lambda t: t["area"])   # 最近的（最大）那个
-            votes.append(near["color"] == want)
+            # 只要画面里有**目标颜色**的东西就算命中：
+            # 以前只比较"面积最大的那个"，旁边有个更大的红球就会把绿球盖掉
+            votes.append(any(it["color"] == want for it in items))
 
         # 只要求"有一帧命中"：球在画面里会闪（高光/遮挡），多数投票容易误判成 NO
         need = max(int(self.votes_needed), 1)

@@ -164,12 +164,26 @@ def _merge(primary, extra):
 
 
 def filter_want(items, want):
-    """按任务类型挑目标，并按锥度兜回被误分类的球/圆台
+    """按任务类型挑目标
 
-    为什么需要：球的锥度会随光线/高光在 1.0 附近抖（实测 1.03~1.17），
-    一旦 classify() 把它判成"圆台"，按 kind 过滤就会丢掉 —— 表现就是
-    "球明明在画面里，偶尔识别不到"。
+    ⚠ 关键教训（2026-11-30 现场）：绿色小球的 taper 会剧烈抖动
+      （同一颗球实测 0.94 / 0.99 / 1.05 / 1.17 / 1.30+ 都出现过），
+      靠 taper 判"球/圆台"会把球判成 frustum、甚至 other，然后被过滤掉，
+      表现就是"球明明在画面正中，却偶尔识别不到"。
+
+    所以：
+      want="ball"    -> **不再看形状**，颜色对得上的候选全当球
+                        （站位 3 只找球，形状信息不可靠，宁可宽松）
+      want="frustum" -> 仍按 taper 判（转盘上同时有球和圆台，必须区分）
     """
+    if want == "ball":
+        keep = []
+        for it in items:
+            it = dict(it)
+            it["kind"], it["shape"] = "ball", "B"
+            keep.append(it)
+        return keep
+
     keep = []
     for it in items:
         if it["kind"] == want:
@@ -178,16 +192,13 @@ def filter_want(items, want):
         taper = it.get("taper")
         if taper is None:
             continue
-        if want == "ball" and 0.80 <= taper <= 1.25:
-            it = dict(it)
-            it["kind"], it["shape"] = "ball", "B"
-            keep.append(it)
-        elif want == "frustum" and (taper <= 0.95 or taper >= 1.10):
+        # 正规圆台 taper 在 0.6~0.95（底大口小）或 1.10~1.60（倒着放）
+        # >1.6 是细长畸形块（多半是阴影/边缘），两边都不收
+        if want == "frustum" and (taper <= 0.95 or 1.10 <= taper <= 1.60):
             it = dict(it)
             it["kind"], it["shape"] = "frustum", "F"
             keep.append(it)
     return keep
-
 
 
 def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
