@@ -1,78 +1,79 @@
-# 树莓派部署包 v1.8（2026-11-29）
+# 树莓派部署包 v1.9（2026-11-30）
 
-> 新卡刷好之后：**把整个目录拷到 `~/projects/`，跑 `bash install.sh`，三步就能跑起来。**
+> 新卡刷好之后，**把整个目录拷到 `~/projects/pi_deploy`**，跑 `bash install.sh` 就能用。
+> 里面包含：**我们的车视觉代码 + 队友的 pi_vision（扫码/安置区）**。
 
 ---
 
-## 一、拷进去之后做什么
+## 一、拷上去之后做什么（三步）
 
 ```bash
-# 1. 拷目录（U 盘 / scp / 读卡器都行），假设落在 ~/projects/pi_deploy
-# 2. 一键安装
+# 1. 整包拷到 ~/projects/pi_deploy
+# 2. 一键安装（建 venv、装 opencv/pyserial、可选 udev、自检）
 cd ~/projects/pi_deploy
 bash install.sh
 
-# 3. 跑起来
+# 3. 跑
 cd ~/projects/pi_deploy/car/pi
 ~/projects/hello/.venv/bin/python pi_main.py /dev/ttyUSB0
 ```
 
-`install.sh` 会：查系统 → 建 venv（`~/projects/hello/.venv`）→ 装 opencv/pyserial →
-问你要不要装 udev 相机规则 → 跑 `selfcheck.py`。
+> 习惯用 `~/projects/car` 这个路径的话，把 `pi_deploy/car` 整个挪过去也行：
+> `mv ~/projects/pi_deploy/car ~/projects/car`
 
 ---
 
-## 二、目录里都是什么
+## 二、包里有什么
 
 ```
 pi_deploy/
-├── install.sh          一键安装
-├── README.md           本文件
-├── VERSION             版本
+├── install.sh            一键安装
+├── README.md             本文件
+├── VERSION
+├── requirements.txt
 └── car/
-    ├── pi/             跑在树莓派上的代码
-    ├── sim/            纯软件测试（不需要硬件）
-    ├── docs/           协议 / 对中 / 断电 / 待办
-    ├── demo/           给电控的协议交付物（fake_pi、parse_ref.c）
-    └── handoff/        板子侧参考实现 arm_handler.c
+    ├── pi/               我们的视觉主程序（24 个文件）
+    ├── pi_vision/        ★队友的扫码 + 安置区模块（含模型，可直接用）
+    ├── sim/              6 套测试，不需要硬件
+    ├── docs/             协议 / 对中 / 断电 / 新卡排查
+    ├── demo/             工位 Demo、fake_pi、协议交付物
+    └── handoff/          板子侧参考实现
 ```
 
-### `car/pi/` 里每个文件干什么
+### `car/pi/` 关键文件
 
-| 文件 | 作用 | 上车必需 |
-|---|---|---|
-| `pi_main.py` | **主程序**：串口状态机 + 所有识别/对中决策 | ✅ |
-| `serial_link.py` | 串口协议：ASCII + 二进制、ACK/重发/心跳 | ✅ |
-| `vision.py` | 视觉总入口：两路检测合并 | ✅ |
-| `ball_color.py` | 小球颜色识别（先找球再定色） | ✅ |
-| `detect_scene_v3.py` | 圆台识别（逐色掩膜 + 形状闸门） | ✅ |
-| `bucket.py` | 排爆桶识别（黑色圆筒） | ✅ |
-| `stabilizer.py` | 实时画面去抖（只在预览用） | ✅ |
-| `colors.py` | 颜色名 ↔ 字母 ↔ 二维码编号 | ✅ |
-| `camera_conf.py` | 相机角色分配、档位参数、翻转 | ✅ |
-| `camera_lease.py` | 相机租约（常驻热流，省 1.5 秒收敛） | ✅ |
-| `cameras.json` | 角色 → USB 口 的绑定 | ✅ |
-| `selfcheck.py` | 环境自检 | 工具 |
-| `cam_devices.py` | 列出相机、绑定角色（`--map`） | 工具 |
-| `cleanup_dev.py` | 上车前清理调试文件 | 工具 |
-| `webcam.py` | 网页预览颜色相机 | 调试 |
-| `cam_kill.py` | 杀掉占用相机的进程 | 排障 |
-| `setup_sd_protect.sh` | 防断电损坏 SD 卡（要 sudo） | 建议 |
-| `safe_off.sh` | 拔电前刷盘 | 建议 |
-| `wifi_diag.sh` | 连不上热点时诊断 | 排障 |
-| `car.service` + `install_service.sh` | 开机自启（可选） | 可选 |
-| `99-cam-roles.rules` | 相机固定名字的 udev 规则 | 可选 |
-| `network-config.pi` | bootfs 里 Wi-Fi 配置的模板 | 参考 |
+| 文件 | 作用 |
+|---|---|
+| `pi_main.py` | **主程序**：串口状态机 + 判色 / 对中 / 扫码 / 安置区 |
+| `serial_link.py` | 串口协议（ASCII + 二进制、ACK、重发、心跳、自动 ACK）|
+| `vision.py` `ball_color.py` `detect_scene_v3.py` `bucket.py` | 识别 |
+| `camera_conf.py` `camera_lease.py` `cameras.json` | 相机分配 / 租约 / 绑定 |
+| `colors.py` `stabilizer.py` | 颜色映射、去抖 |
+| `calib_arm.py` | **对中比例标定**（可选，不标也能自动学）|
+| `selfcheck.py` `cam_devices.py` `cleanup_dev.py` | 自检 / 相机绑定 / 清理 |
+| `webcam.py` `webcam_qr.py` | 网页预览（调试用）|
+| `safe_off.sh` `setup_sd_protect.sh` `wifi_diag.sh` | 断电保护 / 网络诊断 |
+| `car.service` `install_service.sh` | 开机自启 |
+
+### `car/pi_vision/`（队友的）
+
+| 文件 | 我们用它做什么 |
+|---|---|
+| `qr.py` | 扫码：`Reader(budget_ms, votes, window).read(frame)` → `(code, (a,b,c), info)` |
+| `zone.py` | 安置区：`detect(frame, cfg)` + `pick(res, C)` |
+| `config.py` | 她的参数（`ZONE` 阈值等）|
+| `models/wechat_qrcode/` | 微信解码模型（**必须要**，1 MB）|
+
+> ⚠️ 这是 **11-28 的快照**。如果她这两天又改过，把她的新 `pi_vision/` 整个覆盖上来即可
+> （路径：`car/pi_vision/`），我们的代码会自动用新的。
 
 ---
 
-## 三、新卡必须重新做的三件事
-
-新系统 = 没有旧的 venv、没有相机绑定、没有网络配置。
+## 三、新卡必须重做的三件事
 
 ### ① 依赖
 
-`install.sh` 已经做了。手工的话：
+`install.sh` 会做。手工等价：
 
 ```bash
 sudo apt update
@@ -84,91 +85,84 @@ python3 -m venv --system-site-packages ~/projects/hello/.venv
 ### ② 相机绑定（两台同型号，靠 USB 口区分）
 
 ```bash
-cd ~/projects/pi_deploy/car/pi
-~/projects/hello/.venv/bin/python cam_devices.py            # 看现在插在哪个口
-~/projects/hello/.venv/bin/python cam_devices.py --map      # 交互式绑定 color / qr
+cd ~/projects/car/pi
+~/projects/hello/.venv/bin/python cam_devices.py            # 看两台插在哪个口
+~/projects/hello/.venv/bin/python cam_devices.py --map      # 交互绑定 color / qr
 ```
 
-绑定结果写进 `cameras.json`。插口变了就要重绑。
+> `cameras.json` 里现在是 `color=1-1.3`、`qr=1-1.1`（上一套的绑定）。
+> 插口没变就直接能用；变了一定要重绑。
 
 ### ③ 网络
 
-`bootfs` 里的 `network-config` 决定连哪个 Wi-Fi。
-模板见 `car/pi/network-config.pi`（**建议把手机热点改成纯英文名**，emoji 名字很容易连不上）。
-
-连不上时跑 `bash car/pi/wifi_diag.sh`，把输出发我。
+`bootfs` 的 `network-config` 决定连哪个 Wi-Fi。
+**建议手机热点用纯英文名**（emoji 名字很容易连不上）。
+连不上时跑 `bash car/pi/wifi_diag.sh`。
 
 ---
 
-## 四、跑测试（不用硬件）
+## 四、装完自检
 
 ```bash
-cd ~/projects/pi_deploy/car/sim
+cd ~/projects/car/pi
+~/projects/hello/.venv/bin/python selfcheck.py
+```
+
+期望（除了"串口没插 / 相机没插"）全绿：
+
+```
+[✓] cv2                      4.x
+[✓] ball_color / vision / bucket
+[✓] pi_vision.qr (扫码)        有 Reader/decode
+[✓] pi_vision.zone (安置区)     有 detect/pick
+```
+
+---
+
+## 五、不用硬件也能验（跑测试）
+
+```bash
+cd ~/projects/car/sim
 PY=~/projects/hello/.venv/bin/python
 for t in test_*.py; do echo "== $t"; $PY $t; done
 ```
 
-| 测试 | 测什么 | 期望 |
+| 测试 | 内容 | 期望 |
 |---|---|---|
-| `test_protocol.py` | 编解码、ACK、重发、二维码二进制 | 66 |
-| `test_interop.py` | 模拟板子跑真实代码路径（含 M3 桶口/M4 两段/M5） | 44 |
-| `test_demo_compat.py` | 照电控 `TaskLink.c` 的规则验每一帧 | 32 |
-| `test_servo.py` | 视觉对中收敛 | 21 |
+| `test_protocol.py` | 编解码 / ACK / 重发 / 二维码二进制 | 66 |
+| `test_interop.py` | 模拟板子跑真实路径（M3 桶口 / M4 两段 / M5）| 47 |
+| `test_demo_compat.py` | 照电控 `TaskLink.c` 逐字段验 | 43 |
+| `test_servo.py` | 对中收敛 / 方向自学习 / 盲夹 | 24 |
 | `test_lease.py` | 相机租约 | 14 |
 | `test_stabilizer.py` | 去抖 | 11 |
 
 ---
 
-## 五、队友的代码（不在这个包里）
-
-`qr_zone/pi_vision`（任务 1 扫码、任务 4 安置区）是**她的**，单独拷。
-
-我们的 `pi_main` 会**按顺序自动找**（不用改任何代码）：
-
-```
-1. --qr-path 指定的目录
-2. ~/projects/qr_zone
-3. car/            ← 直接把 pi_vision 丢进 car/ 也行（推荐）
-4. car/pi/
-```
-
-也就是说：**把 `pi_vision` 放进 `car/` 或 `~/projects/qr_zone` 都能被找到。**
-
-拷过去之后验证：
+## 六、上车前 3 分钟
 
 ```bash
-cd ~/projects/pi_deploy/car/pi
-~/projects/hello/.venv/bin/python selfcheck.py | grep pi_vision
-# 期望：
-#   [✓] pi_vision.qr (扫码)      有 Reader/decode
-#   [✓] pi_vision.zone (安置区)   有 detect/pick
-```
-
----
-
-## 六、上车前 3 分钟检查
-
-```bash
-cd ~/projects/pi_deploy/car/pi
+cd ~/projects/car/pi
 PY=~/projects/hello/.venv/bin/python
 
-$PY selfcheck.py                     # 全部通过？
-$PY pi_main.py /dev/ttyUSB0          # 板子复位，看有没有 TX/RX
-sudo bash setup_sd_protect.sh --dry-run   # 防断电保护（可选但建议）
+$PY selfcheck.py                      # 全绿？
+$PY pi_main.py /dev/ttyUSB0           # 板子复位，看有没有 TX/RX
+sudo bash setup_sd_protect.sh --dry-run   # 防断电（可选但建议）
 ```
 
-板子发 `STOP`、我们回 `RSP`、`ARM`、`AIM`，终端都会一行一行打出来。
-看扫码成没成功就找：
+正常会看到：
 
 ```
-[Pi] ✅ 扫码成功：'153' -> a=1 b=5 c=3
+对中设置：mode=servo  容差 ±50px  对不上时=仍然夹(AIM OK)  最多 10 步  相机=/dev/video2
+TX $HELLO,1,1,1*5C
+[Pi] 握手成功（HELLO seq=1）
 ```
 
 ---
 
-## 七、版本
+## 七、版本变更
 
 | 版本 | 内容 |
 |---|---|
-| v1.7 | 协议 AIM、M3 桶口、M4 两段、M5 安置区 |
-| **v1.8** | 部署包整理：一键安装、目录说明、测试清单 |
+| v1.7 | AIM、M3 桶口、M4 两段、M5 安置区 |
+| v1.8 | 部署包整理、开机自启、对中方向自学习、盲夹默认 |
+| **v1.9** | **把队友的 pi_vision 一起打进来**（扫码/安置区开箱可用）|
