@@ -142,6 +142,7 @@ class PiController:
         # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
         self.aim_fallback_ok = True
         # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
+        self.votes_needed = 1         # 判色需要几帧命中（1=有一帧就算）
         self.min_area = 300           # 检测最小面积（像素）
         self.bucket_sweep_ms = 250
         self.bucket_sweep_rounds = 2
@@ -644,7 +645,9 @@ class PiController:
             near = max(items, key=lambda t: t["area"])   # 最近的（最大）那个
             votes.append(near["color"] == want)
 
-        ok = (sum(votes) * 2 > len(votes)) if votes else False
+        # 只要求"有一帧命中"：球在画面里会闪（高光/遮挡），多数投票容易误判成 NO
+        need = max(int(self.votes_needed), 1)
+        ok = sum(votes) >= need if votes else False
         self.log("任务点 %d：目标=%s → %d/%d 帧匹配 → %s"
                  % (station, want or "?", sum(votes), len(votes),
                     "YES" if ok else "NO"))
@@ -733,7 +736,11 @@ class PiController:
                 self.log("对中：取不到画面")
                 return False
             if pos is None:
-                self.log("对中：连续 3 帧看不到目标，放弃")
+                # 球在视野边缘时，转一下就可能转出画面 -> 先摆回去找找
+                self.log("对中：看不到目标了，左右摆一摆找回来")
+                if self._look_around(finder, "找回目标"):
+                    continue          # 找到了，步数不算白走
+                self.log("对中：摆动也没找回目标，放弃")
                 return False
 
             cx = pos[0]

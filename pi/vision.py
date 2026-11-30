@@ -163,6 +163,33 @@ def _merge(primary, extra):
     return out
 
 
+def filter_want(items, want):
+    """按任务类型挑目标，并按锥度兜回被误分类的球/圆台
+
+    为什么需要：球的锥度会随光线/高光在 1.0 附近抖（实测 1.03~1.17），
+    一旦 classify() 把它判成"圆台"，按 kind 过滤就会丢掉 —— 表现就是
+    "球明明在画面里，偶尔识别不到"。
+    """
+    keep = []
+    for it in items:
+        if it["kind"] == want:
+            keep.append(it)
+            continue
+        taper = it.get("taper")
+        if taper is None:
+            continue
+        if want == "ball" and 0.80 <= taper <= 1.25:
+            it = dict(it)
+            it["kind"], it["shape"] = "ball", "B"
+            keep.append(it)
+        elif want == "frustum" and (taper <= 0.95 or taper >= 1.10):
+            it = dict(it)
+            it["kind"], it["shape"] = "frustum", "F"
+            keep.append(it)
+    return keep
+
+
+
 def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
                  val_min=50, palette=None, want=None):
     """一帧 → {"items": [...], "bucket": {...}|None}
@@ -192,7 +219,7 @@ def detect_scene(frame, min_area=300, with_bucket=False, sat_min=55,
     items = _drop_ignore(items, H)
     items = _snap_palette(items, palette)
     if want:
-        items = [it for it in items if it["kind"] == want]
+        items = filter_want(items, want)
 
     bucket = None
     if with_bucket:

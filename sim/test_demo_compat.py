@@ -271,6 +271,29 @@ check("HELLO 是 4 个字段（含 1,1）",
       [m for m in got if m.type == "HELLO"][0].fields == ["1", "1"]
       if got else False)
 
+
+# ---------------- 8. 锥度抖动不该把球丢掉 ----------------
+print("\n[8] 球的锥度在 1.0 附近抖（1.03~1.17），不能被判成圆台而丢掉")
+try:
+    sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "pi")))
+    import vision
+    items = [
+        {"color": "green", "kind": "frustum", "shape": "F", "taper": 1.174},
+        {"color": "red", "kind": "frustum", "shape": "F", "taper": 0.70},
+    ]
+    as_ball = vision.filter_want([dict(i) for i in items], "ball")
+    check("taper=1.17 的绿球仍算球",
+          any(i["color"] == "green" and i["kind"] == "ball" for i in as_ball),
+          str([(i["color"], i["kind"]) for i in as_ball]))
+    check("真圆台(taper 0.7)不会被算成球",
+          not any(i["color"] == "red" for i in as_ball),
+          str([(i["color"], i["kind"]) for i in as_ball]))
+    as_frustum = vision.filter_want([dict(i) for i in items], "frustum")
+    check("查圆台时两个都在（球会被当圆台兜底）",
+          len(as_frustum) == 2, str(len(as_frustum)))
+except ModuleNotFoundError:
+    print("  （本机没有 cv2，跳过；派上会跑）")
+
 print("\n" + "=" * 64)
 print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
 print("=" * 64)
