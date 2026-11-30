@@ -141,6 +141,10 @@ class PiController:
         self._warned_no_frame = False
         # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
         self.aim_fallback_ok = True
+        # M4 判色"保护时间"：颜色刚对上先别急着说 YES，
+        # 等一小会儿再看一眼，确认不是"马上要转走"的那一瞬
+        self.judge_settle = 0.6        # 秒（0 = 不保护）
+        self.judge_move_px = 60        # 这段时间里目标挪超过这么多像素就认为要转了
         # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
         self.votes_needed = 1         # 判色需要几帧命中（1=有一帧就算）
         self.min_area = 300           # 检测最小面积（像素）
@@ -620,6 +624,36 @@ class PiController:
         # 它此时也不接受 AIM（ReadAimResult 同样被挡）。
         # 换句话说：转盘停了以后板子自己去夹，我们只负责"颜色对不对"。
         matched = self._match("frustum", want, 4)
+
+        # 保护时间：颜色刚对上的那一瞬，转盘可能马上又要转了。
+        # 等一下再看一眼：目标还在、颜色没变、位置没大挪 -> 才说 YES。
+        if matched and self.judge_settle > 0:
+            before = found["cx"]
+            self.log("M4 判色：颜色对上了，先等 %.1f 秒确认它不是要转走"
+                     % self.judge_settle)
+            time.sleep(self.judge_settle)
+            again = None
+            for _ in range(2):
+                frame = self._grab()
+                if frame is not None:
+                    again = self._nearest_frustum(frame)
+                    if again is not None:
+                        break
+            if again is None:
+                self.log("保护时间：目标不见了（转走了）-> 回 NO，这次不夹")
+                matched = False
+            elif again["color"] != want:
+                self.log("保护时间：换成了 %s（转走了）-> 回 NO"
+                         % again["color"])
+                matched = False
+            elif abs(again["cx"] - before) > self.judge_move_px:
+                self.log("保护时间：目标挪了 %d px（要转走了）-> 回 NO"
+                         % abs(again["cx"] - before))
+                matched = False
+            else:
+                self.log("保护时间：目标稳定（挪 %d px）-> 可以夹"
+                         % abs(again["cx"] - before))
+
         self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
                  % (found["color"], want or "?", "YES" if matched else "NO"))
         self.link.send_judge(request_id, matched)
@@ -1305,6 +1339,12 @@ def main():
                     help="摆动几轮（每轮 +a/-2a/+2a/-a，回到原位，默认 2）")
     ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
                     help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
+    ap.add_argument("--judge-settle", type=float, default=0.6,
+                    help="M4 判色保护时间（秒）：颜色对上后再观察这么久才回 YES，"
+                         "0=不保护")
+    ap.add_argument("--judge-move-px", type=int, default=60,
+                    help="保护时间里目标挪动超过这么多像素就判为"
+                         "「转盘要转走了」，回 NO 不夹")
     ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
     args = ap.parse_args()
 
@@ -1373,6 +1413,8 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.judge_settle = max(float(args.judge_settle), 0.0)
+    ctrl.judge_move_px = args.judge_move_px
     ctrl.min_area = args.min_area
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
