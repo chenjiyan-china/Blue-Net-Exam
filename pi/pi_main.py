@@ -1212,10 +1212,11 @@ def main():
               % args.cam_role)
 
     lease = None
-    if args.lease:
+    if args.lease and cam_dev is None:
+        print("⚠ 没有颜色相机，租约先跳过（插上相机再跑，会自动用直连兜底）")
+    elif args.lease:
         from camera_lease import CameraLease
-        lease = CameraLease(cam_dev or "/dev/video0",
-                            profile=args.profile, verbose=True)
+        lease = CameraLease(cam_dev, profile=args.profile, verbose=True)
         print("相机租约：%s (档位 %s)" % (cam_dev, args.profile))
         # 开机就预热：开流 + 丢 40 帧收敛要 4~5 秒，正好和板子跑 M1 重叠，
         # 等 M3 第一次要画面时已经就绪（不然第一次 STOP 会白等 5 秒）
