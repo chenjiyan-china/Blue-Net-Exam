@@ -135,6 +135,9 @@ class PiController:
         self._warned_no_frame = False
         # 对中失败时怎么办：fail=回 AIM FAIL（板子会停任务），ok=仍然让它夹
         self.aim_fallback_ok = True
+        # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
+        self.bucket_sweep_ms = 250
+        self.bucket_sweep_rounds = 2
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
@@ -432,6 +435,40 @@ class PiController:
         b = self._bucket_of(frame)
         return (b["cx"], b["cy"]) if b else None
 
+    def _look_around(self, finder, label="搜索"):
+        """左右摆动找目标：+a / -2a / +2a / -a 一轮，最后回到原位
+
+        这样即使一直没找到，云台也回到出发点，不会越找越偏。
+        找到就立刻返回 True（此时目标在画面里，接着交给 visual_center 对中）。
+        """
+        a = int(self.bucket_sweep_ms)
+        if a <= 0:
+            return False
+        pattern = []
+        for _ in range(max(int(self.bucket_sweep_rounds), 1)):
+            pattern += [1, -2, 2, -1]      # 和 = 0，走完回原位
+
+        for i, k in enumerate(pattern, 1):
+            ms = a
+            ok, _ = self.link.send_arm("Y", k * abs(self.arm_speed), ms)
+            if not ok:
+                self.log("%s：摆动时 ARM 没 ACK" % label)
+                return False
+            self.link.wait_done(ms / 1000.0 + 0.8)
+            time.sleep(0.06)
+            for _ in range(2):             # 丢掉摆动中的旧帧
+                self._grab()
+
+            frame = self._grab()
+            if frame is None:
+                continue
+            if finder(frame):
+                self.log("%s：第 %d 下（%+d ms）看到了目标"
+                         % (label, i, k * ms))
+                return True
+        self.log("%s：左右都摆过了，还是没看到" % label)
+        return False
+
     def on_bucket_stop(self, request_id):
         """桶口对中：把排爆桶转到画面正中，好把球放进去
 
@@ -446,15 +483,26 @@ class PiController:
             if bucket:
                 break
 
-        if not bucket:
-            self.log("桶口对中：画面里没看到桶 -> AIM FAIL")
-            self.link.send_aim(request_id, False)
-            self.state = "WAIT_STOP"
-            return
-
-        self.log("桶口对中：桶在 (%d,%d) r=%d conf=%s"
-                 % (bucket["cx"], bucket["cy"], bucket["r"],
-                    bucket.get("conf", "?")))
+        if bucket:
+            self.log("桶口对中：桶在 (%d,%d) r=%d conf=%s"
+                     % (bucket["cx"], bucket["cy"], bucket["r"],
+                        bucket.get("conf", "?")))
+        else:
+            # 没看到桶：先左右摆一摆找（摆动是 +a/-2a/+2a/-a，走完回原位）
+            self.log("桶口对中：画面里没看到桶，左右摆一摆找找")
+            if self._look_around(self._finder_bucket, "找桶"):
+                frame = self._grab()
+                bucket = self._bucket_of(frame) if frame is not None else None
+                if bucket:
+                    self.log("桶口对中：摆动后桶在 (%d,%d) r=%d"
+                             % (bucket["cx"], bucket["cy"], bucket["r"]))
+                else:
+                    self.log("桶口对中：摆动时看到过，直接进对中循环")
+            else:
+                self.log("桶口对中：摆动也没找到 -> AIM FAIL")
+                self.link.send_aim(request_id, False)
+                self.state = "WAIT_STOP"
+                return
         if self.mode == "servo":
             ok = self.visual_center(finder=self._finder_bucket)
         else:
@@ -1134,6 +1182,10 @@ def main():
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
     ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
+    ap.add_argument("--bucket-sweep-ms", type=int, default=250,
+                    help="找不到桶时左右摆动一步多少 ms（0=不搜，默认 250）")
+    ap.add_argument("--bucket-sweep-rounds", type=int, default=2,
+                    help="摆动几轮（每轮 +a/-2a/+2a/-a，回到原位，默认 2）")
     ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
                     help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
     ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
@@ -1203,6 +1255,8 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.bucket_sweep_ms = args.bucket_sweep_ms
+    ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对不上时=%s  最多 %d 步  相机=%s"
           % (args.mode, args.tol_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",

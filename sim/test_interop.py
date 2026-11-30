@@ -500,16 +500,47 @@ def test_bucket_center():
 
 
 def test_bucket_missing():
-    print("\n[13] M3 桶口：画面里没有桶 → AIM FAIL")
+    print("\n[13] M3 桶口：画面里没有桶 → 左右摆动搜索，最后还是没找到 → AIM FAIL")
     ctrl, board = _bucket_ctrl(has_bucket=False)
     ctrl.mode = "servo"
+    ctrl.bucket_sweep_ms = 250
+    ctrl.bucket_sweep_rounds = 1          # 一轮 = 4 下，跑得快
     board.send("STOP,41,31,3,0")
-    run(ctrl, board, 0.8)
+    run(ctrl, board, 3.0)
 
+    arms = board.got("ARM")
     check("不发 RSP", not board.got("RSP"), str(board.got("RSP")))
+    check("摆动搜索过（>=4 条 ARM）", len(arms) >= 4, "%d 条" % len(arms))
+    total = sum(int(f[1]) * int(f[2]) for _t, _s, f in arms)
+    check("摆完回到原位（净位移 0）", total == 0, str(total))
     aim = board.got("AIM")
-    check("AIM 是 FAIL", aim and aim[0][2] == ["31", "FAIL"], str(aim[:1]))
-    check("没转（没有目标可转）", not board.got("ARM"), str(board.got("ARM")))
+    check("最后还是 AIM FAIL", aim and aim[0][2] == ["31", "FAIL"], str(aim[:1]))
+
+
+def test_bucket_found_by_sweep():
+    print("\n[14] M3 桶口：一开始没看到桶，摆动中看到了 → 继续对中 → AIM OK")
+    ctrl, board = _bucket_ctrl(has_bucket=False)
+    ctrl.mode = "servo"
+    ctrl.bucket_sweep_ms = 250
+    ctrl.bucket_sweep_rounds = 1
+    counter = {"n": 0}
+
+    def detect(f):
+        counter["n"] += 1
+        has = counter["n"] > 5          # 前几帧没有，摆动中途出现
+        return {"items": [],
+                "bucket": ({"cx": 320, "cy": 300, "r": 40, "conf": 80}
+                           if has else None)}
+
+    ctrl.detect = detect
+    board.send("STOP,42,32,3,0")
+    run(ctrl, board, 3.0)
+
+    aim = board.got("AIM")
+    check("摆动中找到桶后回 AIM OK",
+          aim and aim[0][2] == ["32", "OK"], str(aim[:1]))
+    check("确实摆动过", len(board.got("ARM")) >= 1,
+          "%d 条" % len(board.got("ARM")))
 
 
 def main():
@@ -529,6 +560,7 @@ def main():
     test_m4_no_frustum()
     test_bucket_center()
     test_bucket_missing()
+    test_bucket_found_by_sweep()
     for b in _BOARDS:
         b.stop()
     print("\n" + "=" * 60)
