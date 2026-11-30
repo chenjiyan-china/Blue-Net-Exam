@@ -12,6 +12,9 @@ Group=pi
 WorkingDirectory=/home/pi/projects/car/pi
 
 # 板子可能比派晚插上：最多等 20 秒，等不到也照样起（后面自动重试）
+# 先把占着相机的进程清掉（上一个实例 / webcam.py / 卡死的残留）
+ExecStartPre=/home/pi/projects/hello/.venv/bin/python cam_kill.py --all
+# 板子可能比派晚插上：最多等 20 秒
 ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/ttyUSB0 ]; do i=$((i+1)); sleep 1; done; exit 0'
 
 # 要改串口 / 相机 / 对中参数，改这一行（改完 sudo systemctl daemon-reload）

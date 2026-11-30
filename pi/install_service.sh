@@ -62,6 +62,7 @@ Type=simple
 User=pi
 Group=pi
 WorkingDirectory=$APP_DIR
+ExecStartPre=$PY cam_kill.py --all
 ExecStartPre=/bin/sh -c 'i=0; while [ \$i -lt 20 ] && [ ! -e $PORT ]; do i=\$((i+1)); sleep 1; done; exit 0'
 ExecStart=$PY -u pi_main.py $PORT --lease --cam-role color
 Restart=always
