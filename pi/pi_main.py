@@ -154,6 +154,10 @@ class PiController:
         #   left  先往左转（现场：目标基本都在夹爪左侧）
         #   right 先往右转
         #   both  左右交替（老行为）
+        # M4 只对中一次：第一次 M4_TARGET 时把云台对准转盘，
+        # 之后转盘转来的新圆台**不再跟着转**（不然一直在追，永远没时间夹）
+        self.m4_center_once = True
+        self.m4_centered = False
         self.search_dir = "left"
         self.search_step_ms = 250     # 每找一下转多少毫秒
         self.search_steps = 3         # 连找几下
@@ -425,6 +429,8 @@ class PiController:
             #                      idx=1 转盘停了再判颜色
             self.on_m4_stop(request_id, phase=obj_index)
             return
+        # 走到别的工位 -> 下次再来 M4 重新对中一次
+        self.m4_centered = False
         if station == 3 and obj_index == 0:
             # M3 的"桶口"：夹着球去放的时候，只要把桶口转到正中，不判颜色
             # （板子这一段不消费 RSP，只等 ARM/DONE/AIM）
@@ -640,6 +646,14 @@ class PiController:
 
         if phase == 0:
             # ---- 第一段：只对中 ----
+            if self.m4_center_once and self.m4_centered:
+                # 已经对准过了：转盘在转，新圆台会自己转进来，别再跟着转
+                self.log("M4 已经对中过了，这次不再动（等新圆台转进来）")
+                self.link.send_judge(request_id, True)
+                self.link.send_aim(request_id, True)
+                self.state = "WAIT_DONE"
+                return
+
             self.log("M4 对中：最近圆台 (%d,%d) 面积 %d（不看颜色）"
                      % (found["cx"], found["cy"], found["area"]))
             self.link.send_judge(request_id, True)
@@ -647,6 +661,9 @@ class PiController:
                 ok = self.visual_center(finder=self._finder_frustum)
             else:
                 ok = True
+            if ok:
+                self.m4_centered = True
+                self.log("M4 对中完成：之后只判颜色，不再跟着转盘转")
             self._finish_aim(request_id, ok)
             return
 
@@ -1378,6 +1395,12 @@ def main():
     ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
     ap.add_argument("--min-area", type=int, default=300,
                     help="检测最小面积（像素），目标远/小就调小，默认 300")
+    ap.add_argument("--m4-center-once", dest="m4_center_once",
+                    action="store_true", default=True,
+                    help="M4 只在第一次对中，之后只判颜色（默认开）")
+    ap.add_argument("--m4-recenter", dest="m4_center_once",
+                    action="store_false",
+                    help="M4 每次都重新对中（老行为，转盘转时会一直追）")
     ap.add_argument("--search-dir", choices=["left", "right", "both"],
                     default="left",
                     help="对中途中看不到目标时往哪边找（默认 left，目标多在左侧）")
@@ -1469,18 +1492,20 @@ def main():
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_move_px = args.judge_move_px
     ctrl.min_area = args.min_area
+    ctrl.m4_center_once = args.m4_center_once
     ctrl.search_dir = args.search_dir
     ctrl.search_step_ms = args.search_step_ms
     ctrl.search_steps = args.search_steps
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  找目标=%s(%d×%dms)  相机=%s"
+          "最多 %d 步  找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
+             "只对中一次" if ctrl.m4_center_once else "每次重新对中",
              cam_dev or "未找到"))
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode

@@ -399,6 +399,54 @@ def _frustum_ctrl(color="red", cx=320):
     return ctrl, board
 
 
+
+def test_m4_center_once():
+    print("\n[8b] M4 只对中一次：转盘转来的新圆台不再跟着转")
+    ctrl, board = _frustum_ctrl("darkblue")
+    ctrl.mode = "servo"
+    ctrl.m4_center_once = True
+    ctrl.m4_centered = False
+
+    calls = []
+
+    def fake_center(finder=None):
+        calls.append(1)
+        ctrl.link.send_arm("Y", 30, 100)
+        return True
+
+    ctrl.visual_center = fake_center
+
+    # 第一次 M4_TARGET：会真的去对中
+    board.send("STOP,50,40,4,0")
+    run(ctrl, board, 0.5)
+    check("第一次调用对中", len(calls) == 1, str(len(calls)))
+    aim = board.got("AIM")
+    check("回 AIM OK", bool(aim) and aim[0][2] == ["40", "OK"], str(aim[:1]))
+    check("标记为已对中", ctrl.m4_centered, str(ctrl.m4_centered))
+
+    # 第二次 M4_TARGET（新圆台转进来）：不该再动
+    n = len(board.rx)
+    board.send("STOP,52,41,4,0")
+    run(ctrl, board, 0.5)
+    check("第二次不再调用对中", len(calls) == 1, str(len(calls)))
+    arms = [r for r in board.rx[n:] if r[0] == "ARM"]
+    check("第二次没有 ARM", not arms, str(arms))
+    aims = [r for r in board.rx[n:] if r[0] == "AIM"]
+    check("第二次仍回 AIM OK", bool(aims) and aims[0][2] == ["41", "OK"],
+          str(aims[:1]))
+
+    # 走到别的工位（M3 球）后复位
+    ctrl.on_stop(60, 3, 1)
+    check("离开 M4 后复位", not ctrl.m4_centered, str(ctrl.m4_centered))
+
+    # --m4-recenter：每次都动（关掉这个优化的行为）
+    ctrl.m4_center_once = False
+    ctrl.m4_centered = False
+    board.send("STOP,54,42,4,0")
+    run(ctrl, board, 0.5)
+    check("recenter 模式下每次都调用对中", len(calls) == 2, str(len(calls)))
+
+
 def test_m4_align():
     print("\n[8] M4 第一段（idx=0）：只对中，不看颜色")
     # 眼前是红圆台，目标色是深蓝 —— 第一段也不该回 NO
@@ -554,6 +602,7 @@ def main():
     test_zone_stop()
     test_zone_not_found()
     test_zone_center()
+    test_m4_center_once()
     test_m4_align()
     test_m4_color_match()
     test_m4_color_miss()
