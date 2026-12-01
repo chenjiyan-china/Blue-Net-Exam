@@ -62,11 +62,12 @@ Type=simple
 User=pi
 Group=pi
 WorkingDirectory=$APP_DIR
-ExecStartPre=$PY cam_kill.py --all
-ExecStartPre=/bin/sh -c 'i=0; while [ \$i -lt 20 ] && [ ! -e $PORT ]; do i=\$((i+1)); sleep 1; done; exit 0'
-ExecStart=$PY -u pi_main.py $PORT --lease --cam-role color
-Restart=always
-RestartSec=3
+ExecStartPre=$PY cam_kill.py --all --skip-tools
+ExecStartPre=/bin/sh -c 'echo waiting for $PORT; while [ ! -e $PORT ]; do sleep 2; done; echo board connected'
+TimeoutStartSec=infinity
+ExecStart=$PY -u pi_main.py $PORT --lease --cam-role color --wait-port 0
+Restart=on-failure
+RestartSec=10
 KillSignal=SIGINT
 TimeoutStopSec=8
 StandardOutput=append:$LOG_DIR/main.log

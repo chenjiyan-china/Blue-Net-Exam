@@ -1,7 +1,6 @@
 [Unit]
 Description=Car vision main (pi_main) —— 树莓派视觉主程序
 Documentation=file:///home/pi/projects/car/docs/serial_protocol.md
-# 比赛现场不联网，桌面/多用户起来就行
 After=multi-user.target
 Wants=multi-user.target
 
@@ -11,18 +10,20 @@ User=pi
 Group=pi
 WorkingDirectory=/home/pi/projects/car/pi
 
-# 板子可能比派晚插上：最多等 20 秒，等不到也照样起（后面自动重试）
-# 先把占着相机的进程清掉（上一个实例 / webcam.py / 卡死的残留）
-ExecStartPre=/home/pi/projects/hello/.venv/bin/python cam_kill.py --all
-# 板子可能比派晚插上：最多等 20 秒
-ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/ttyUSB0 ]; do i=$((i+1)); sleep 1; done; exit 0'
+# ① 开机先清占用相机的进程 —— 但**别杀正在看的调试工具**
+#    （webcam.py / webcam_qr.py / calib_gripper.py 这类，--skip-tools 会跳过）
+ExecStartPre=/home/pi/projects/hello/.venv/bin/python cam_kill.py --all --skip-tools
+
+# ② 等板子插上再跑：一直等到 /dev/ttyUSB0 出现（不反复重启）
+ExecStartPre=/bin/sh -c 'echo "waiting for /dev/ttyUSB0 ..."; while [ ! -e /dev/ttyUSB0 ]; do sleep 2; done; echo "board connected"'
+TimeoutStartSec=infinity
 
 # 要改串口 / 相机 / 对中参数，改这一行（改完 sudo systemctl daemon-reload）
-ExecStart=/home/pi/projects/hello/.venv/bin/python -u pi_main.py /dev/ttyUSB0 --lease --cam-role color
+ExecStart=/home/pi/projects/hello/.venv/bin/python -u pi_main.py /dev/ttyUSB0 --lease --cam-role color --wait-port 0
 
-# 崩了自动拉起（相机被占、串口拔了，重启一般就好）
-Restart=always
-RestartSec=3
+# 只在真出错时重启（串口没插不再是"失败"，不会把预览反复杀掉）
+Restart=on-failure
+RestartSec=10
 
 # 用 SIGINT 停（和 Ctrl+C 一样，能正常关相机）
 KillSignal=SIGINT

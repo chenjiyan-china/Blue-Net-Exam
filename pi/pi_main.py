@@ -1279,13 +1279,19 @@ def wait_for_port(port, seconds=30):
 
     end = time.time() + max(int(seconds), 0)
     shown = False
-    while time.time() < end:
-        if os.path.exists(port):
-            return True
-        if not shown:
-            print("等待串口 %s 出现（最多 %d 秒）……" % (port, seconds))
-            shown = True
-        time.sleep(1)
+    try:
+        while time.time() < end:
+            if os.path.exists(port):
+                return True
+            if not shown:
+                print("等待串口 %s 出现（最多 %d 秒）……" % (port, seconds))
+                shown = True
+            time.sleep(1)
+    except KeyboardInterrupt:
+        # systemd 的 KillSignal=SIGINT 会在这种等待里打进来，
+        # 不接住的话会抛 traceback + "FATAL: exception not rethrown" + SIGABRT
+        print("收到停止信号（等待串口时）")
+        return False
     return os.path.exists(port)
 
 

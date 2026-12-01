@@ -81,7 +81,16 @@ def try_open(dev):
     return ok
 
 
-def handle(role, dev, do_kill):
+SKIP_HINTS = ("webcam", "calib_gripper", "calib_arm", "diag_",
+              "run_my_part", "pi_vision/main")
+
+
+def is_tool(cmd):
+    """是不是"人正在用的调试工具"（--skip-tools 时不杀）"""
+    return any(h in cmd for h in SKIP_HINTS)
+
+
+def handle(role, dev, do_kill, skip_tools=False):
     print("=== %s ===" % describe(dev))
     hs = holders(dev)
     if not hs:
@@ -102,7 +111,13 @@ def handle(role, dev, do_kill):
     if not do_kill:
         return False
 
-    pids = [p for p, _ in hs]
+    pids = [p for p, cmd in hs if not (skip_tools and is_tool(cmd))]
+    if skip_tools and len(pids) < len(hs):
+        kept = [p for p, c in hs if skip_tools and is_tool(c)]
+        print("  --skip-tools：保留调试工具 %s" % kept)
+    if not pids:
+        # 占着相机的都是"人正在用"的工具，不动它
+        return True
     print("  结束进程 %s（先 SIGTERM）…" % pids)
     kill_pids(pids)
     time.sleep(1.0)
@@ -124,6 +139,9 @@ def main():
     ap.add_argument("--dev", default=None, help="直接指定设备，覆盖 --role")
     ap.add_argument("--list", action="store_true", help="只看不杀")
     ap.add_argument("--all", action="store_true", help="两台都处理")
+    ap.add_argument("--skip-tools", action="store_true",
+                    help="别杀 webcam / calib_gripper 这类调试工具"
+                         "（开机自启时用，免得把正在看的预览打断）")
     args = ap.parse_args()
 
     if args.dev:
@@ -145,7 +163,7 @@ def main():
     for i, (role, dev) in enumerate(targets):
         if i:
             print()
-        if not handle(role, dev, not args.list):
+        if not handle(role, dev, not args.list, args.skip_tools):
             ok_all = False
         if args.list:
             ok_all = True
