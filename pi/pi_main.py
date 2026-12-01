@@ -111,7 +111,7 @@ class PiController:
     coarse_ms            第一次粗转毫秒（0=不做，交给板子先转）        0
     fine_ms              单次微调最长毫秒（越小越稳、步数越多）          120
     ms_per_px            标定值：横向 1 像素 ≈ 转多少毫秒              1.2
-    tol_px               居中容差（±像素以内算对准）                   50
+    tol_px               居中容差（±像素以内算对准）                   20
     align_steps          最多微调几步（防死循环）                      10
     ===================  ===========================================  ============
 
@@ -143,7 +143,10 @@ class PiController:
         self.aim_fallback_ok = True
         # M4 判色"保护时间"：颜色刚对上先别急着说 YES，
         # 等一小会儿再看一眼，确认不是"马上要转走"的那一瞬
-        self.judge_settle = 0.6        # 秒（0 = 不保护）
+        # 保护时间只用来排除"已经转起来了"，不是用来"等它稳"——
+        # 转盘总共只停 5 秒，保护时间越长，板子能夹的时间越少
+        self.judge_settle = 0.15       # 秒（0 = 不保护）
+        self.judge_frames = 1          # 判色看几帧（1 = 最快）
         self.judge_move_px = 60        # 这段时间里目标挪超过这么多像素就认为要转了
         # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
         self.votes_needed = 1         # 判色需要几帧命中（1=有一帧就算）
@@ -194,7 +197,9 @@ class PiController:
         # 相机和夹爪不在同一根竖直线上时，光把球对到画面正中，
         # 夹爪下去就会偏，甚至顶到球 —— 用这个偏移把目标挪到夹爪的正下方。
         self.aim_offset_px = 0
-        self.tol_px = 50         # 居中容差
+        # ⚠ 这个值会被 --tol-px 覆盖（main 里有 ctrl.tol_px = args.tol_px）
+        #   要改默认值，请改 argparse 那行；否则改了这里不会生效
+        self.tol_px = 20         # 居中容差
         self.align_steps = 10    # 最多微调几步
 
         self.verbose = verbose
@@ -663,6 +668,16 @@ class PiController:
                 ok = True
             if ok:
                 self.m4_centered = True
+                # 顺手记一下眼前这个圆台的颜色，板子停稳来问时能秒回
+                try:
+                    _f = self._grab()
+                    _it = self._nearest_frustum(_f) if _f is not None else None
+                    if _it:
+                        self._m4_prev = (_it["color"], _it["cx"], time.time())
+                        self.log("M4 预判：眼前这个圆台是 %s（停稳后可直接用）"
+                                 % _it["color"])
+                except Exception:
+                    pass
                 self.log("M4 对中完成：之后只判颜色，不再跟着转盘转")
             self._finish_aim(request_id, ok)
             return
@@ -673,7 +688,10 @@ class PiController:
         # 板子的 TaskLink.c 里 AimAllowed() 对 M4 判色阶段是 return 0，
         # 它此时也不接受 AIM（ReadAimResult 同样被挡）。
         # 换句话说：转盘停了以后板子自己去夹，我们只负责"颜色对不对"。
-        matched = self._match("frustum", want, 4)
+        _t0 = time.time()
+        matched = self._match("frustum", want, 4, frames=self.judge_frames)
+        self.log("M4 判色耗时 %d ms（转盘总共停约 5 秒）"
+                 % int((time.time() - _t0) * 1000))
 
         # 保护时间：颜色刚对上的那一瞬，转盘可能马上又要转了。
         # 等一下再看一眼：目标还在、颜色没变、位置没大挪 -> 才说 YES。
@@ -701,8 +719,10 @@ class PiController:
                          % abs(again["cx"] - before))
                 matched = False
             else:
-                self.log("保护时间：目标稳定（挪 %d px）-> 可以夹"
-                         % abs(again["cx"] - before))
+                self.log("保护时间：目标稳定（挪 %d px）-> 可以夹；"
+                         "从收到 STOP 到现在 %d ms"
+                         % (abs(again["cx"] - before),
+                            int((time.time() - _t0) * 1000)))
 
         self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
                  % (found["color"], want or "?", "YES" if matched else "NO"))
@@ -721,14 +741,15 @@ class PiController:
         it = self._nearest_frustum(frame)
         return (it["cx"], it["cy"]) if it else None
 
-    def _match(self, kind, want, station=0):
+    def _match(self, kind, want, station=0, frames=None):
         """拍几帧投票：眼前这个东西是不是目标色
 
         每一帧的结果都会打出来（`判色：第 1 帧 red`），方便现场看
         "是没找到目标" 还是 "找到了但颜色不对"。
         """
         votes = []
-        for _ in range(max(self.frames, 1)):
+        n_frames = max(int(frames if frames is not None else self.frames), 1)
+        for _ in range(n_frames):
             frame = self._grab()
             if frame is None:
                 continue
@@ -1392,7 +1413,8 @@ def main():
     ap.add_argument("--aim-offset-px", type=int, default=0,
                     help="对中目标相对画面中心的横向偏移（像素）。"
                          "相机和夹爪不共线时用它补偿：正数=目标要停在中心右边")
-    ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
+    ap.add_argument("--tol-px", type=int, default=20,
+                    help="居中容差（像素），默认 20（现场实测 50 太大，夹爪会顶到球）")
     ap.add_argument("--min-area", type=int, default=300,
                     help="检测最小面积（像素），目标远/小就调小，默认 300")
     ap.add_argument("--m4-center-once", dest="m4_center_once",
@@ -1414,7 +1436,9 @@ def main():
                     help="摆动几轮（每轮 +a/-2a/+2a/-a，回到原位，默认 2）")
     ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
                     help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
-    ap.add_argument("--judge-settle", type=float, default=0.6,
+    ap.add_argument("--judge-frames", type=int, default=1,
+                    help="M4 判色看几帧（默认 1，最快；想稳一点给 2~3）")
+    ap.add_argument("--judge-settle", type=float, default=0.15,
                     help="M4 判色保护时间（秒）：颜色对上后再观察这么久才回 YES，"
                          "0=不保护")
     ap.add_argument("--judge-move-px", type=int, default=60,
@@ -1490,6 +1514,7 @@ def main():
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
+    ctrl.judge_frames = max(int(args.judge_frames), 1)
     ctrl.judge_move_px = args.judge_move_px
     ctrl.min_area = args.min_area
     ctrl.m4_center_once = args.m4_center_once
