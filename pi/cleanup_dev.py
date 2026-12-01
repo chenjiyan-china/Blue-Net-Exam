@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEV_ONLY = [
     "webcam.py",          # 颜色相机网页预览
     "cam_kill.py",        # 杀占用相机的进程（现场排障也可以留）
+    "diag_ball.py",       # 球识别诊断（认不到球时现场跑）
 ]
 
 # ❌ 产物
