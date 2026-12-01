@@ -80,6 +80,8 @@ def make_ctrl(link, dx0, **kw):
     ctrl.mode = "servo"
     ctrl.ms_per_px = 1.2
     ctrl.tol_px = 20
+    ctrl.aim_offset_px = 0       # 测试一律按"画面正中"算，不受现场标定影响
+    ctrl.pick_mode = "any"       # 单目标场景，不需要挑
     ctrl.fine_ms = 120
     ctrl.align_steps = 10
     ctrl.arm_speed = 30

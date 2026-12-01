@@ -193,10 +193,18 @@ class PiController:
         self.coarse_ms = 0       # 第一次粗转（0=不做，交给板子先转到位）
         self.fine_ms = 120       # 单次微调时的最大时长
         self.ms_per_px = 1.2     # 标定值：横向 1 像素 ≈ 多少 ms 的转动
+        # 画面里有多个候选时怎么挑（M3 常见：前面一个、边上还有一个）
+        #   center  优先"离夹爪竖直线近 + 面积大"（默认，推荐）
+        #   largest 只挑面积最大的
+        #   any     谁大算谁（老行为）
+        self.pick_mode = "center"
+        # 只在夹爪竖直线 ± 这个比例（相对半宽）内找。
+        # 0.35 = 中间 35% 的半边 —— 等于"把两边裁掉"，但不丢视野
+        self.pick_band = 0.35
         # 对中目标 x = 画面中心 + 这个偏移。
         # 相机和夹爪不在同一根竖直线上时，光把球对到画面正中，
         # 夹爪下去就会偏，甚至顶到球 —— 用这个偏移把目标挪到夹爪的正下方。
-        self.aim_offset_px = 0
+        self.aim_offset_px = -38
         # ⚠ 这个值会被 --tol-px 覆盖（main 里有 ctrl.tol_px = args.tol_px）
         #   要改默认值，请改 argparse 那行；否则改了这里不会生效
         self.tol_px = 20         # 居中容差
@@ -617,6 +625,39 @@ class PiController:
         self._finish_aim(request_id, ok)
 
     # ---------------- M4 转盘（两段式）----------------
+    def _pick(self, items, width):
+        """多个候选时挑"该夹的那一个"
+
+        规则（pick_mode=center，默认）：
+            1. 先只看"夹爪竖直线附近"的带子（pick_band × 半宽）；
+               带子里没有才放开看全画面
+            2. 带子里按 面积 × 离中线越近加分 打分，取最高
+
+        为什么不"只看面积最大"：边上那个球可能更大更近，
+        但夹爪够不到 —— 夹爪只能夹正前方那个。
+        """
+        if not items:
+            return None
+        if self.pick_mode == "any":
+            return max(items, key=lambda t: t["area"])
+
+        tx = width / 2.0 + getattr(self, "aim_offset_px", 0)
+        half = max(width / 2.0, 1.0)
+        band = abs(float(getattr(self, "pick_band", 0.35))) * half
+        cand = [it for it in items if abs(it["cx"] - tx) <= band]
+        if not cand:
+            cand = list(items)
+        if self.pick_mode == "largest":
+            return max(cand, key=lambda t: t["area"])
+
+        def score(it):
+            # 靠中权重给得比较重（0.9）：夹爪只能横向动，
+            # 画面边缘的东西就算更大也够不到
+            off = min(abs(it["cx"] - tx) / half, 1.0)
+            return it["area"] * (1.0 - 0.9 * off)
+
+        return max(cand, key=score)
+
     def _nearest_frustum(self, frame):
         """画面里最近（面积最大）的那个圆台，不判颜色"""
         try:
@@ -627,7 +668,8 @@ class PiController:
         items = [it for it in sc.get("items") or [] if it["kind"] == "frustum"]
         if not items:
             return None
-        return max(items, key=lambda t: t["area"])
+        width = frame.shape[1] if hasattr(frame, "shape") else 640
+        return self._pick(items, width)
 
     def on_m4_stop(self, request_id, phase=0):
         """M4：转盘上"最近的那个圆台"
@@ -762,9 +804,15 @@ class PiController:
             if not items:
                 votes.append(False)
                 continue
-            # 只要画面里有**目标颜色**的东西就算命中：
-            # 以前只比较"面积最大的那个"，旁边有个更大的红球就会把绿球盖掉
-            votes.append(any(it["color"] == want for it in items))
+            # 判"最该夹的那一个"，不是"画面里有没有目标色"：
+            # 否则目标在边上也会回 YES，然后对中去夹正前方那个错球
+            width = frame.shape[1] if hasattr(frame, "shape") else 640
+            it = self._pick(items, width)
+            if len(items) > 1:
+                self.log("判色：%d 个候选 -> 取 (%d,%d) 面积 %d 颜色 %s"
+                         % (len(items), it["cx"], it["cy"], it["area"],
+                            it["color"]))
+            votes.append(it["color"] == want)
 
         # 只要求"有一帧命中"：球在画面里会闪（高光/遮挡），多数投票容易误判成 NO
         need = max(int(self.votes_needed), 1)
@@ -785,14 +833,22 @@ class PiController:
         return aimed
 
     def _finder_kind(self, kind, want):
-        """默认的找人方式：按类型找，取最大（最近）的那个"""
+        """对中找人：**只找目标色**，同色多个时挑最靠中/最近的
+
+        ⚠ 以前不看颜色只挑面积最大的 —— 画面里有两个球时会去追
+          旁边那个更大的错球（现场踩过）。
+        """
         def find(frame):
             sc = self._detect_scene(frame, want=kind)
             items = [it for it in sc.get("items") or [] if it["kind"] == kind]
             if not items:
                 return None
-            near = max(items, key=lambda t: t["area"])
-            return near["cx"], near["cy"]
+            if want:
+                same = [it for it in items if it["color"] == want]
+                items = same or items
+            width = frame.shape[1] if hasattr(frame, "shape") else 640
+            it = self._pick(items, width)
+            return (it["cx"], it["cy"]) if it else None
         return find
 
     def visual_center(self, kind=None, want=None, finder=None):
@@ -1410,7 +1466,14 @@ def main():
                     help="单次微调最长毫秒数（越小越稳但步数多）")
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
-    ap.add_argument("--aim-offset-px", type=int, default=0,
+    ap.add_argument("--pick-mode", choices=["center", "largest", "any"],
+                    default="center",
+                    help="画面里有多个候选时怎么挑：center=靠中+面积大（默认），"
+                         "largest=只挑最大，any=谁大算谁")
+    ap.add_argument("--pick-band", type=float, default=0.35,
+                    help="只在夹爪竖直线±这个比例（相对半宽）内找，0.35=中间 35%%；"
+                         "相当于把两边裁掉但不丢视野")
+    ap.add_argument("--aim-offset-px", type=int, default=-38,
                     help="对中目标相对画面中心的横向偏移（像素）。"
                          "相机和夹爪不共线时用它补偿：正数=目标要停在中心右边")
     ap.add_argument("--tol-px", type=int, default=20,
@@ -1512,6 +1575,8 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.pick_mode = args.pick_mode
+    ctrl.pick_band = abs(float(args.pick_band))
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_frames = max(int(args.judge_frames), 1)
@@ -1524,10 +1589,12 @@ def main():
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  找目标=%s(%d×%dms)  M4=%s  相机=%s"
+          "最多 %d 步  挑目标=%s(±%.0f%%)  找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
+             {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
+             ctrl.pick_band * 100,
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
              "只对中一次" if ctrl.m4_center_once else "每次重新对中",
