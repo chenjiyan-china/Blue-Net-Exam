@@ -150,6 +150,13 @@ class PiController:
         self.min_area = 300           # 检测最小面积（像素）
         self.bucket_sweep_ms = 250
         self.bucket_sweep_rounds = 2
+        # 对中途中"看不到目标"时往哪个方向找：
+        #   left  先往左转（现场：目标基本都在夹爪左侧）
+        #   right 先往右转
+        #   both  左右交替（老行为）
+        self.search_dir = "left"
+        self.search_step_ms = 250     # 每找一下转多少毫秒
+        self.search_steps = 3         # 连找几下
         self.detect = detect or vision_detect
         self._real_detect = detect is None      # 只有默认实现吃 palette
         self.target_color = target[0]
@@ -499,21 +506,39 @@ class PiController:
         self.log("桶诊断：%d 个候选，最大 面积=%d 圆形度=%.2f —— 被闸门挡了？"
                  % (len(cands), best.get("area", 0), best.get("circ", 0.0)))
 
-    def _look_around(self, finder, label="搜索"):
+    def _sweep_steps(self):
+        """生成找目标的步（有符号毫秒），最后一步把云台带回原位（净位移 0）
+
+        方向约定：**负速度 = 左转**（目标在左就往左转去找它）
+        """
+        a = int(self.search_step_ms)
+        n = max(int(self.search_steps), 1)
+        if a <= 0:
+            return []
+        if self.search_dir == "left":
+            return [-a] * n + [a * n]
+        if self.search_dir == "right":
+            return [a] * n + [-a * n]
+        out = []
+        for _ in range(max(int(self.bucket_sweep_rounds), 1)):
+            out += [a, -2 * a, 2 * a, -a]
+        return out
+
+    def _look_around(self, finder, label="搜索", steps=None):
         """左右摆动找目标：+a / -2a / +2a / -a 一轮，最后回到原位
 
         这样即使一直没找到，云台也回到出发点，不会越找越偏。
         找到就立刻返回 True（此时目标在画面里，接着交给 visual_center 对中）。
         """
-        a = int(self.bucket_sweep_ms)
-        if a <= 0:
+        seq = list(steps) if steps is not None else self._sweep_steps()
+        if not seq:
             return False
-        pattern = []
-        for _ in range(max(int(self.bucket_sweep_rounds), 1)):
-            pattern += [1, -2, 2, -1]      # 和 = 0，走完回原位
 
-        for i, k in enumerate(pattern, 1):
-            ms = a
+        for i, signed_ms in enumerate(seq, 1):
+            ms = abs(int(signed_ms))
+            k = 1 if signed_ms > 0 else -1
+            if ms == 0:
+                continue
             ok, _ = self.link.send_arm("Y", k * abs(self.arm_speed), ms)
             if not ok:
                 self.log("%s：摆动时 ARM 没 ACK" % label)
@@ -527,8 +552,8 @@ class PiController:
             if frame is None:
                 continue
             if finder(frame):
-                self.log("%s：第 %d 下（%+d ms）看到了目标"
-                         % (label, i, k * ms))
+                self.log("%s：第 %d 下（%+d ms，%s）看到了目标"
+                         % (label, i, k * ms, "右转" if k > 0 else "左转"))
                 return True
         self.log("%s：左右都摆过了，还是没看到" % label)
         return False
@@ -557,7 +582,11 @@ class PiController:
         else:
             # 没看到桶：先左右摆一摆找（摆动是 +a/-2a/+2a/-a，走完回原位）
             self.log("桶口对中：画面里没看到桶，左右摆一摆找找")
-            if self._look_around(self._finder_bucket, "找桶"):
+            _a = int(self.bucket_sweep_ms)
+            _pat = []
+            for _ in range(max(int(self.bucket_sweep_rounds), 1)):
+                _pat += [_a, -2 * _a, 2 * _a, -_a]
+            if self._look_around(self._finder_bucket, "找桶", steps=_pat):
                 frame = self._grab()
                 bucket = self._bucket_of(frame) if frame is not None else None
                 if bucket:
@@ -1349,6 +1378,13 @@ def main():
     ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
     ap.add_argument("--min-area", type=int, default=300,
                     help="检测最小面积（像素），目标远/小就调小，默认 300")
+    ap.add_argument("--search-dir", choices=["left", "right", "both"],
+                    default="left",
+                    help="对中途中看不到目标时往哪边找（默认 left，目标多在左侧）")
+    ap.add_argument("--search-step-ms", type=int, default=250,
+                    help="每找一下转多少毫秒（默认 250）")
+    ap.add_argument("--search-steps", type=int, default=3,
+                    help="连找几下（默认 3 -> 往同一侧共转 750ms）")
     ap.add_argument("--bucket-sweep-ms", type=int, default=250,
                     help="找不到桶时左右摆动一步多少 ms（0=不搜，默认 250）")
     ap.add_argument("--bucket-sweep-rounds", type=int, default=2,
@@ -1433,13 +1469,19 @@ def main():
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_move_px = args.judge_move_px
     ctrl.min_area = args.min_area
+    ctrl.search_dir = args.search_dir
+    ctrl.search_step_ms = args.search_step_ms
+    ctrl.search_steps = args.search_steps
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  相机=%s"
+          "最多 %d 步  找目标=%s(%d×%dms)  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
-             args.align_steps, cam_dev or "未找到"))
+             args.align_steps,
+             {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
+             args.search_steps, args.search_step_ms,
+             cam_dev or "未找到"))
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
     if args.qr_path:
