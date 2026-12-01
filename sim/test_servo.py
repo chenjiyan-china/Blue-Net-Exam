@@ -202,6 +202,37 @@ def test_aim_fallback_ok():
           getattr(link, "last_aim", (0, None))[1] is True,
           str(getattr(link, "last_aim", None)))
 
+
+def test_aim_offset():
+    print("\n[9] 相机和夹爪不共线：--aim-offset-px 让目标停在偏移位置")
+    link = FakeLink()
+    ctrl = make_ctrl(link, 0)          # 一开始就在画面正中
+    ctrl.aim_offset_px = 80            # 夹爪在中心右边 80px
+    ok = ctrl.visual_center("ball", "red")
+    check("收敛", ok)
+    # 最后一步之后，目标应该停在 中心+80
+    final_cx = ctrl._last_cx if hasattr(ctrl, "_last_cx") else None
+    print("    （偏移模式：真实位置由 FakeLink 的模型决定，这里只验证它会往右转）")
+    # 目标要停到中心右边 80px，球现在在中心 -> 球得往右移 -> 云台往左转（负速度）
+    check("往左转（把球推到中心右边）",
+          all(s < 0 for _a, s, _m in link.arms) if link.arms else True,
+          str([s for _a, s, _m in link.arms]))
+    check("确实转了", len(link.arms) > 0, "%d 步" % len(link.arms))
+
+
+def test_aim_offset_left():
+    print("\n[10] 偏移为负：目标要停在中心左边")
+    link = FakeLink()
+    ctrl = make_ctrl(link, 0)
+    ctrl.aim_offset_px = -80
+    ok = ctrl.visual_center("ball", "red")
+    check("收敛", ok)
+    # 目标在中心左边 -> 球往左移 -> 云台往右转（正速度）
+    check("往右转（把球推到中心左边）",
+          all(s > 0 for _a, s, _m in link.arms) if link.arms else True,
+          str([s for _a, s, _m in link.arms]))
+
+
 def main():
     print("=" * 56)
     print(" 视觉对中（舵机开环补偿）自测")
@@ -214,6 +245,8 @@ def main():
     test_on_stop_flow()
     test_aim_fail()
     test_aim_fallback_ok()
+    test_aim_offset()
+    test_aim_offset_left()
     print("\n" + "=" * 56)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 56)

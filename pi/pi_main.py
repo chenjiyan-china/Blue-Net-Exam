@@ -179,6 +179,10 @@ class PiController:
         self.coarse_ms = 0       # 第一次粗转（0=不做，交给板子先转到位）
         self.fine_ms = 120       # 单次微调时的最大时长
         self.ms_per_px = 1.2     # 标定值：横向 1 像素 ≈ 多少 ms 的转动
+        # 对中目标 x = 画面中心 + 这个偏移。
+        # 相机和夹爪不在同一根竖直线上时，光把球对到画面正中，
+        # 夹爪下去就会偏，甚至顶到球 —— 用这个偏移把目标挪到夹爪的正下方。
+        self.aim_offset_px = 0
         self.tol_px = 50         # 居中容差
         self.align_steps = 10    # 最多微调几步
 
@@ -794,10 +798,13 @@ class PiController:
                 return False
 
             cx = pos[0]
-            dx = cx - width / 2.0
+            target_x = width / 2.0 + self.aim_offset_px
+            dx = cx - target_x
 
             if abs(dx) <= self.tol_px:
-                self.log("对中完成：偏差 %+.0f px（第 %d 步）" % (dx, step - 1))
+                self.log("对中完成：偏差 %+.0f px（第 %d 步，目标 x=%.0f，"
+                         "偏移 %+d px）"
+                         % (dx, step - 1, target_x, self.aim_offset_px))
                 return True
 
             # ---- 用上一步的结果校准：方向对不对、每像素多少毫秒 ----
@@ -1330,6 +1337,9 @@ def main():
                     help="单次微调最长毫秒数（越小越稳但步数多）")
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
+    ap.add_argument("--aim-offset-px", type=int, default=0,
+                    help="对中目标相对画面中心的横向偏移（像素）。"
+                         "相机和夹爪不共线时用它补偿：正数=目标要停在中心右边")
     ap.add_argument("--tol-px", type=int, default=50, help="居中容差（像素）")
     ap.add_argument("--min-area", type=int, default=300,
                     help="检测最小面积（像素），目标远/小就调小，默认 300")
@@ -1413,13 +1423,15 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_move_px = args.judge_move_px
     ctrl.min_area = args.min_area
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
-    print("对中设置：mode=%s  容差 ±%dpx  对不上时=%s  最多 %d 步  相机=%s"
-          % (args.mode, args.tol_px,
+    print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
+          "最多 %d 步  相机=%s"
+          % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps, cam_dev or "未找到"))
     ctrl.task_colors = task_colors
