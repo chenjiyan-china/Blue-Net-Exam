@@ -179,6 +179,9 @@ class PiController:
         except Exception:
             self.target_word = ""
         self.frames = 3          # 每次 STOP 拍几帧，多数投票
+        # 安置区兜底：第几次还没认出来就强行让板子继续（撞开+放置）
+        # 不然车停在最后一个环前，板子直接报失败回起点
+        self.zone_force_try = 3
         self.qr_ms = 800         # 单帧解码预算
         self.qr_tries = 80       # 最多试几帧（还有时间窗口兜底）
         self.qr_seconds = 25     # 扫码最多等多少秒（板子那边是不超时的）
@@ -1059,6 +1062,14 @@ class PiController:
                 break
         self.log("  判定 %s —— %s"
                  % ("YES" if yes else "NO", info.get("reason", "")))
+
+        # 三次都没认出来：板子本来会直接报失败回起点，
+        # 这时候车已经停在最后一个环前了，不如强行让它撞开 + 放置。
+        if not yes and self._zone_round >= getattr(self, "zone_force_try", 3):
+            yes = True
+            self.log("⚠ 第 %d 次仍没认出目标 %s —— 强行判 YES，"
+                     "让板子在当前位置撞开并放置" % (self._zone_round, want))
+
         self.link.send_judge(request_id, yes)
 
         if not yes:
