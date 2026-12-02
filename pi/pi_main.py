@@ -207,6 +207,11 @@ class PiController:
         # 圆台（M4 转盘）用另一套：转盘在转，远端圆台会从画面中间飘过，
         # 按"靠中"挑会挑错；而透视下**面积大 = 离得近**，所以挑最大的。
         self.frustum_pick_mode = "largest"
+        # 判色时认定的那颗（cx, cy, 时间）；对中时优先找它，
+        # 免得"判的是中间这颗、对的却是边上那颗"
+        self._last_pick = None
+        self.track_px = 200        # 对中时允许离"判色那颗"多远（像素）
+        self.track_seconds = 6.0   # 超过这么久就不认旧记录了
         # 对中目标 x = 画面中心 + 这个偏移。
         # 相机和夹爪不在同一根竖直线上时，光把球对到画面正中，
         # 夹爪下去就会偏，甚至顶到球 —— 用这个偏移把目标挪到夹爪的正下方。
@@ -438,6 +443,8 @@ class PiController:
             AIM FAIL → 是目标但没对中（可以按兜底策略处理）
         """
         self.state = "DETECT"
+        # 新的 STOP = 新的问题，旧的"判色那颗"作废
+        self._last_pick = None
         # station 用的是**板子的锚点编号**（M3/M4/M5），不是"第几个任务"：
         #   3 = M3 排爆球（任务2）   4 = M4 圆台（任务3）   5 = M5 安置区（任务4）
         if station == 5:
@@ -821,6 +828,8 @@ class PiController:
             _mode = (getattr(self, "frustum_pick_mode", "largest")
                      if kind == "frustum" else None)
             it = self._pick(items, width, mode=_mode)
+            if it.get("color") == want:
+                self._last_pick = (it["cx"], it["cy"], time.time())
             if len(items) > 1:
                 self.log("判色：%d 个候选 -> 取 (%d,%d) 面积 %d 颜色 %s"
                          % (len(items), it["cx"], it["cy"], it["area"],
@@ -860,7 +869,36 @@ class PiController:
                 same = [it for it in items if it["color"] == want]
                 items = same or items
             width = frame.shape[1] if hasattr(frame, "shape") else 640
+
+            # ① 先认"判色时认定的那颗"：离它最近、且在 track_px 内的
+            prev = getattr(self, "_last_pick", None)
+            valid_prev = (prev is not None and
+                          time.time() - prev[2] <= getattr(self,
+                                                           "track_seconds",
+                                                           6.0))
+            if valid_prev:
+                pcx, pcy, _pts = prev
+                # 跟丢过一帧就把搜索半径放宽，免得"车转回来后不认识了"
+                lim = self.track_px * (3 if getattr(self, "_track_relax",
+                                                    False) else 1)
+                near = [it for it in items
+                        if abs(it["cx"] - pcx) <= lim
+                        and abs(it["cy"] - pcy) <= lim]
+                if near:
+                    it = min(near, key=lambda t: abs(t["cx"] - pcx))
+                    self._last_pick = (it["cx"], it["cy"], time.time())
+                    self._track_relax = False
+                    return it["cx"], it["cy"]
+                # 判色那颗不见了 —— **不要**改对旁边的球，交给上层摆动找回
+                self._track_relax = True
+                self.log("⚠ 对中：判色认定的那颗 (%d,%d) 不见了，"
+                         "不改对别的球，先摆一圈找回" % (pcx, pcy))
+                return None
+
+            # ② 没有记录才按常规挑
             it = self._pick(items, width)
+            if it:
+                self._last_pick = (it["cx"], it["cy"], time.time())
             return (it["cx"], it["cy"]) if it else None
         return find
 
@@ -1520,6 +1558,9 @@ def main():
                     default="largest",
                     help="M4 圆台的挑法：largest=挑面积最大（最近，默认），"
                          "center=靠中（转盘转时容易被远端圆台骗）")
+    ap.add_argument("--track-px", type=int, default=200,
+                    help="对中时允许离'判色认定的那颗'多远（像素，默认 200）；"
+                         "调小=更死跟判的那颗")
     ap.add_argument("--pick-band", type=float, default=0.35,
                     help="只在夹爪竖直线±这个比例（相对半宽）内找，0.35=中间 35%%；"
                          "相当于把两边裁掉但不丢视野")
@@ -1627,6 +1668,7 @@ def main():
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.pick_mode = args.pick_mode
     ctrl.pick_band = abs(float(args.pick_band))
+    ctrl.track_px = max(int(args.track_px), 1)
     ctrl.frustum_pick_mode = args.frustum_pick
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)

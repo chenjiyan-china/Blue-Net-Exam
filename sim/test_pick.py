@@ -140,6 +140,35 @@ def main():
     check("center 模式挑画面中间的深蓝", picked["color"] == "darkblue",
           str((picked["color"], picked["area"])))
 
+
+    print("\n[11] 判色认的是中间那颗，对中不许改对边上那颗")
+    items = [ball("red", 339), ball("red", 35, area=6000)]
+    c = make(items)
+    c.aim_offset_px = -38
+    c.detect = lambda f: {"items": [dict(i) for i in items], "bucket": None}
+    check("判色 YES", c._match("ball", "red", 3) is True)
+    check("记住的是中间那颗", c._last_pick and c._last_pick[0] == 339,
+          str(c._last_pick))
+
+    # 对中第一帧：中间那颗被"底部忽略线"吃掉，只剩边上的
+    only_edge = [ball("red", 35, area=6000)]
+    c.detect = lambda f: {"items": [dict(i) for i in only_edge], "bucket": None}
+    pos = c._finder_kind("ball", "red")(Frame())
+    check("找不到就返回 None（不改对别的球）", pos is None, str(pos))
+
+    # 摆一圈回来，中间那颗又出现
+    items = [ball("red", 339), ball("red", 35, area=6000)]
+    c.detect = lambda f: {"items": [dict(i) for i in items], "bucket": None}
+    pos = c._finder_kind("ball", "red")(Frame())
+    check("找回后还是那颗 339", pos and pos[0] == 339, str(pos))
+
+    print("\n[12] 判色那颗真的走了（超时/跑远）：允许按常规挑")
+    c2 = make([ball("red", 320)])
+    c2._last_pick = (100, 400, 0)      # 很久以前
+    c2.detect = lambda f: {"items": [ball("red", 320)], "bucket": None}
+    pos = c2._finder_kind("ball", "red")(Frame())
+    check("超时后用当前画面那颗", pos and pos[0] == 320, str(pos))
+
     print("\n" + "=" * 60)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 60)
