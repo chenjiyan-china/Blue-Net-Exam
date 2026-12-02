@@ -2,44 +2,56 @@
 # -*- coding: utf-8 -*-
 """清理调试用的文件，把 pi/ 收成"上车跑的干净目录"
 
-默认**只看不删**，确认后加 --yes。
+和以前不一样的地方：**先看自启动配置再决定删不删**。
+
+    · car.service / crontab 里引用的文件（比如 cam_kill.py）绝对不能删
+    · 只有"没人引用 + 不是运行必需"的调试工具才会被删
 
 用法
 ----
-    python3 cleanup_dev.py              # 列出会删什么（不动）
-    python3 cleanup_dev.py --yes        # 删掉调试/预览 + 缓存产物
+    python3 cleanup_dev.py                # 只列清单，不动（默认）
+    python3 cleanup_dev.py --yes          # 真删
     python3 cleanup_dev.py --yes --tools  # 连一次性工具一起删
-
-详见 docs/file_triage.md
+    python3 cleanup_dev.py --list-all     # 每类都列出来（含保留的）
 """
 import argparse
+import glob
 import os
+import re
 import shutil
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# 🔵 调试/预览：上车可以删
-#  （扫码/安置区模块归队友，在 ~/projects/qr_zone，不在这个目录里）
+# 🔵 调试/预览：上车可以删（但**被自启动引用就不删**）
 DEV_ONLY = [
     "webcam.py",          # 颜色相机网页预览
-    "cam_kill.py",        # 杀占用相机的进程（现场排障也可以留）
-    "diag_ball.py",       # 球识别诊断（认不到球时现场跑）
+    "webcam_qr.py",       # 二维码相机预览
+    "diag_ball.py",       # 球识别诊断
+    "cam_kill.py",        # 清相机的进程 —— car.service 的 ExecStartPre 会用它！
+    "start_car.sh",       # crontab @reboot 用的启动包装（用 systemd 就不需要）
+    "install_cron.sh",    # 装 crontab 自启用
+    "install_service.sh", # 装 systemd 服务用
+    "vscode_reset.sh",    # 清 VS Code 远程缓存
 ]
 
 # ❌ 产物
 ARTIFACTS = [
     "__pycache__",
-    "qr_annotated.jpg",
+    "*.jpg",
     "out_*",
 ]
 
 # 🟡 一次性工具（--tools 才删）
 TOOLS = [
     "cam_devices.py",     # 相机绑定完就不需要
+    "calib_arm.py",       # 标定完就不需要
+    "calib_gripper.py",   # 标定完就不需要
+    "selfcheck.py",       # 环境自检（出问题才有用，可留）
 ]
 
-# 🟢 运行必需 —— 删完检查它们还在
+# 🟢 运行必需 —— 永远不删，删完还要检查它们还在
 REQUIRED = [
     "pi_main.py",
     "serial_link.py",
@@ -51,11 +63,62 @@ REQUIRED = [
     "detect_scene_v3.py",
     "bucket.py",
     "stabilizer.py",
+    # 现场应急脚本，上车也要留
+    "safe_off.sh",        # 断电前先 sync + 关服务
+    "wifi_diag.sh",       # 现场没网时排查
+    "setup_sd_protect.sh",  # 可选，但很小，留着
 ]
 
 # 配置（不在 git，但运行时必须有）
-#  camras.json 必需；calib/place 只有坐标法才用
 CONFIGS = ["cameras.json"]
+
+
+def sh(cmd):
+    try:
+        p = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                           timeout=10)
+        return p.stdout or ""
+    except Exception:
+        return ""
+
+
+def strip_comments(text):
+    """去掉 # / ; 开头的行和行尾注释 —— 注释里提到的文件名不算"被引用"
+
+    （踩过：car.service 的注释里写了"别杀 webcam.py"，结果 webcam.py
+      被当成自启动引用，永远删不掉）
+    """
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
+            continue
+        for mark in (" #", "\t#", " ;"):
+            i = s.find(mark)
+            if i > 0:
+                s = s[:i]
+        out.append(s)
+    return "\n".join(out)
+
+
+def autostart_text():
+    """把"自启动会用到的文件"全部收集起来（systemd + crontab + 本地 unit）"""
+    text = ""
+    text += sh("systemctl cat car 2>/dev/null")
+    text += sh("crontab -l 2>/dev/null")
+    for name in ("car.service", "dsh-vision.service"):
+        p = os.path.join(HERE, name)
+        if os.path.exists(p):
+            text += open(p, encoding="utf-8", errors="replace").read()
+    return strip_comments(text)
+
+
+def referenced(text, fname):
+    """自启动配置里有没有提到这个文件名"""
+    if not text:
+        return False
+    return re.search(r"(?<![\w.-])" + re.escape(fname) + r"(?![\w.-])",
+                     text) is not None
 
 
 def size_of(path):
@@ -71,85 +134,112 @@ def size_of(path):
                 except OSError:
                     pass
         return total
-    return os.path.getsize(p)
+    try:
+        return os.path.getsize(p)
+    except OSError:
+        return None
 
 
-def show(title, items):
-    print("\n%s" % title)
-    if not items:
-        print("  （无）")
-        return
-    for it in items:
-        s = size_of(it)
-        if s is None:
-            print("  %-24s 不存在" % it)
+def expand(patterns):
+    out = []
+    for pat in patterns:
+        if any(ch in pat for ch in "*?["):
+            for p in sorted(glob.glob(os.path.join(HERE, pat))):
+                out.append(os.path.basename(p))
         else:
-            print("  %-24s %8.1f KB" % (it, s / 1024.0))
+            out.append(pat)
+    return out
+
+
+def human(n):
+    if n is None:
+        return "-"
+    for unit in ("B", "KB", "MB"):
+        if n < 1024:
+            return "%.0f %s" % (n, unit) if unit != "B" else "%d B" % n
+        n /= 1024.0
+    return "%.1f GB" % n
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--yes", action="store_true", help="真的删（默认只列出来）")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--yes", action="store_true", help="真的删（默认只看）")
     ap.add_argument("--tools", action="store_true", help="连一次性工具一起删")
+    ap.add_argument("--list-all", action="store_true", help="把保留的也列出来")
     args = ap.parse_args()
 
-    targets = list(DEV_ONLY) + list(ARTIFACTS)
-    if args.tools:
-        targets += TOOLS
-    targets = [t for t in targets if os.path.exists(os.path.join(HERE, t))]
+    at = autostart_text()
+    protected = set(REQUIRED) | set(CONFIGS)
 
-    show("将删除（调试/预览 + 产物%s）："
-         % ("+ 一次性工具" if args.tools else ""), targets)
+    print("=" * 66)
+    print(" 清理前检查：自启动引用")
+    print("=" * 66)
+    hits = [f for f in expand(DEV_ONLY) + expand(TOOLS)
+            if referenced(at, f)]
+    if hits:
+        for f in hits:
+            print("  🔒 %-22s 被自启动引用，**不能删**" % f)
+        print("     （systemd: systemctl cat car / crontab -l 里能看到）")
+    else:
+        print("  （自启动没有引用任何工具文件）")
 
-    missing_req = [f for f in REQUIRED
-                   if not os.path.exists(os.path.join(HERE, f))]
-    missing_cfg = [f for f in CONFIGS
-                   if not os.path.exists(os.path.join(HERE, f))]
+    groups = [("调试/预览", expand(DEV_ONLY)),
+              ("产物", expand(ARTIFACTS)),
+              ("一次性工具", expand(TOOLS) if args.tools else [])]
 
-    print("\n运行必需文件检查")
-    if missing_req:
-        print("  ✗ 缺少必需文件：%s" % ", ".join(missing_req))
-        print("  → 说明这个目录不完整，先别删")
-        return 1
-    print("  ✓ %d 个运行时文件都在" % len(REQUIRED))
+    to_delete, kept = [], []
+    for title, files in groups:
+        print("\n" + "-" * 66)
+        print(" %s%s" % (title, "" if files else "（无）"))
+        print("-" * 66)
+        for f in files:
+            p = os.path.join(HERE, f)
+            if not os.path.exists(p):
+                continue
+            sz = size_of(f)
+            if f in protected:
+                kept.append((f, "运行必需"))
+                if args.list_all:
+                    print("  🟢 %-24s %-9s 保留（运行必需）" % (f, human(sz)))
+                continue
+            if referenced(at, f):
+                kept.append((f, "自启动引用"))
+                print("  🔒 %-24s %-9s 保留（自启动在用）" % (f, human(sz)))
+                continue
+            print("  🗑  %-24s %-9s 删除" % (f, human(sz)))
+            to_delete.append(f)
 
-    print("\n配置检查")
-    for f in CONFIGS:
-        ok = f not in missing_cfg
-        print("  [%s] %s" % ("✓" if ok else "!", f))
-    if missing_cfg:
-        print("  ⚠ 缺 cameras.json 会导致相机角色取不到，先跑 cam_devices.py --map")
-    print("  （calib.json / place.json 只有坐标法才用，v1.6 走视觉对中，不需要）")
+    print("\n" + "=" * 66)
+    print(" 将被删除 %d 项，保留 %d 项" % (len(to_delete), len(kept)))
+    if kept and not args.list_all:
+        print(" 保留：", ", ".join("%s(%s)" % (f, why) for f, why in kept[:8]),
+              "…" if len(kept) > 8 else "")
+    print("=" * 66)
 
     if not args.yes:
-        print("\n这是预览，没有删任何东西。确认无误后加 --yes 执行。")
+        print("\n（这是预览，加 --yes 才会真删）")
         return 0
 
-    if not targets:
-        print("\n没有要删的文件。")
-        return 0
-
-    print("\n开始删除…")
-    for t in targets:
-        p = os.path.join(HERE, t)
+    for f in to_delete:
+        p = os.path.join(HERE, f)
         try:
             if os.path.isdir(p):
                 shutil.rmtree(p)
             else:
                 os.remove(p)
-            print("  已删 %s" % t)
+            print("  已删 %s" % f)
         except OSError as e:
-            print("  失败 %s: %s" % (t, e))
+            print("  ✗ %s: %s" % (f, e))
 
-    print("\n剩余文件：")
-    for f in sorted(os.listdir(HERE)):
-        if f.startswith("."):
-            continue
-        if f == "qr":
-            print("  qr/  (%s)" % ", ".join(sorted(os.listdir(os.path.join(HERE, "qr")))))
-        else:
-            print("  %s" % f)
-    print("\n建议再跑一次： python3 selfcheck.py")
+    # 删完再检查运行必需还在不在
+    print("\n检查运行必需文件：")
+    missing = [f for f in REQUIRED if not os.path.exists(os.path.join(HERE, f))]
+    if missing:
+        print("  ⚠ 少了：%s" % ", ".join(missing))
+        return 1
+    print("  ✅ 都还在")
     return 0
 
 

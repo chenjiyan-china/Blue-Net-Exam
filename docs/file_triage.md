@@ -145,3 +145,38 @@ tail -f ~/projects/car/logs/main.log
 ```
 
 看到 `[Pi] 握手成功` 就成了。
+
+## 上车清理：`cleanup_dev.py`
+
+以前是一张固定清单，现在**先看自启动配置**再决定：
+
+```bash
+python3 cleanup_dev.py              # 只列清单（默认，不动）
+python3 cleanup_dev.py --yes        # 真删
+python3 cleanup_dev.py --yes --tools  # 连一次性工具一起删
+```
+
+规则：
+
+| 情况 | 处理 |
+|---|---|
+| `car.service` / `crontab` 里引用到的文件 | 🔒 **保留**（删了开机就起不来）|
+| `REQUIRED` 里的运行必需文件 | 🟢 **保留**（删完还会检查）|
+| 其余调试/预览工具 | 🗑 删除 |
+| `__pycache__` / `*.jpg` 等产物 | 🗑 删除 |
+
+### 各 .sh 的去留
+
+| 文件 | 上车留？ | 原因 |
+|---|---|---|
+| `cam_kill.py` | **必留** | `car.service` 的 `ExecStartPre` 用它清相机 |
+| `safe_off.sh` | **必留** | 断电前 sync + 停服务，防 SD 卡坏 |
+| `wifi_diag.sh` | 留 | 现场没网时排查 |
+| `setup_sd_protect.sh` | 留（可选）| 只有几 KB，临时想开保护能用 |
+| `start_car.sh` | 可删 | **只有用 crontab 自启才需要**；用 systemd 就不用了 |
+| `install_cron.sh` | 可删 | 装 crontab 自启时用一次 |
+| `install_service.sh` | 可删 | 装 systemd 服务时用一次（但重装 unit 时还要用）|
+| `vscode_reset.sh` | 可删 | 清 VS Code 远程缓存 |
+
+> `start_car.sh` 删了也没关系：`car.service` 是直接 `ExecStart=python pi_main.py`，
+> 不经过它；而且仓库里有备份，要用时再拷回来。

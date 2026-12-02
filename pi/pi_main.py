@@ -1054,10 +1054,25 @@ class PiController:
             self.log("⚠ pi_vision.zone 没有 judge_here，退回找环的老逻辑")
             return self._zone_stop_by_ring(request_id, zone_mod, cfg, want_id)
 
+        # 手里夹着的就是救援物（二维码第二位 B）。它会在画面里出现，
+        # 撞色的话画面里就有两个同色的东西 —— 让 judge_here 取下方那个。
+        carry = self.task_colors.get("frustum")
+        if carry:
+            self.log("  手里拿着 %s（B）" % carry)
+
+        # 兼容：队友的 judge_here 可能没有 carry_color 参数
+        kw = {}
+        try:
+            import inspect
+            if "carry_color" in inspect.signature(judge_here).parameters:
+                kw["carry_color"] = carry
+        except (TypeError, ValueError):
+            pass
+
         yes = False
         info = {}
         for frame in self._frames(max(self.frames, 2)):
-            yes, info = judge_here(frame, cfg, want)
+            yes, info = judge_here(frame, cfg, want, **kw)
             if yes:
                 break
         self.log("  判定 %s —— %s"
@@ -1065,7 +1080,9 @@ class PiController:
 
         # 三次都没认出来：板子本来会直接报失败回起点，
         # 这时候车已经停在最后一个环前了，不如强行让它撞开 + 放置。
+        forced = False
         if not yes and self._zone_round >= getattr(self, "zone_force_try", 3):
+            forced = True
             yes = True
             self.log("⚠ 第 %d 次仍没认出目标 %s —— 强行判 YES，"
                      "让板子在当前位置撞开并放置" % (self._zone_round, want))
@@ -1077,13 +1094,21 @@ class PiController:
             self.state = "WAIT_STOP"
             return
 
+        if forced:
+            # 认不出球就没法对中，直接给 AIM OK，
+            # 让板子走它固定的撞开 / 放置动作
+            self.log("  跳过对中，直接 AIM OK")
+            self.link.send_aim(request_id, True)
+            self.state = "WAIT_DONE"
+            return
+
         if self.mode != "servo":
             self.link.send_aim(request_id, True)
             self.state = "WAIT_DONE"
             return
 
         def find(f):
-            ok, inf = judge_here(f, cfg, want)
+            ok, inf = judge_here(f, cfg, want, **kw)
             return (inf["cx"], inf["cy"]) if ok else None
 
         aimed = self.visual_center(finder=find)
