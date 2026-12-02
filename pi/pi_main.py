@@ -204,6 +204,9 @@ class PiController:
         # 只在夹爪竖直线 ± 这个比例（相对半宽）内找。
         # 0.35 = 中间 35% 的半边 —— 等于"把两边裁掉"，但不丢视野
         self.pick_band = 0.35
+        # 圆台（M4 转盘）用另一套：转盘在转，远端圆台会从画面中间飘过，
+        # 按"靠中"挑会挑错；而透视下**面积大 = 离得近**，所以挑最大的。
+        self.frustum_pick_mode = "largest"
         # 对中目标 x = 画面中心 + 这个偏移。
         # 相机和夹爪不在同一根竖直线上时，光把球对到画面正中，
         # 夹爪下去就会偏，甚至顶到球 —— 用这个偏移把目标挪到夹爪的正下方。
@@ -211,7 +214,7 @@ class PiController:
         # ⚠ 这个值会被 --tol-px 覆盖（main 里有 ctrl.tol_px = args.tol_px）
         #   要改默认值，请改 argparse 那行；否则改了这里不会生效
         self.tol_px = 20         # 居中容差
-        self.align_steps = 10    # 最多微调几步
+        self.align_steps = 20    # 最多微调几步
 
         self.verbose = verbose
         self.state = "IDLE"
@@ -628,7 +631,7 @@ class PiController:
         self._finish_aim(request_id, ok)
 
     # ---------------- M4 转盘（两段式）----------------
-    def _pick(self, items, width):
+    def _pick(self, items, width, mode=None):
         """多个候选时挑"该夹的那一个"
 
         规则（pick_mode=center，默认）：
@@ -641,7 +644,13 @@ class PiController:
         """
         if not items:
             return None
-        if self.pick_mode == "any":
+        mode = mode or getattr(self, "pick_mode", "center")
+        if mode == "any":
+            return max(items, key=lambda t: t["area"])
+
+        # largest：**不看位置**，直接挑面积最大的（M4 转盘用）
+        # 转盘在转，远端圆台会从画面中间飘过，按位置挑必被骗
+        if mode == "largest":
             return max(items, key=lambda t: t["area"])
 
         tx = width / 2.0 + getattr(self, "aim_offset_px", 0)
@@ -650,8 +659,6 @@ class PiController:
         cand = [it for it in items if abs(it["cx"] - tx) <= band]
         if not cand:
             cand = list(items)
-        if self.pick_mode == "largest":
-            return max(cand, key=lambda t: t["area"])
 
         def score(it):
             # 靠中权重给得比较重（0.9）：夹爪只能横向动，
@@ -672,7 +679,8 @@ class PiController:
         if not items:
             return None
         width = frame.shape[1] if hasattr(frame, "shape") else 640
-        return self._pick(items, width)
+        return self._pick(items, width,
+                          mode=getattr(self, "frustum_pick_mode", "largest"))
 
     def on_m4_stop(self, request_id, phase=0):
         """M4：转盘上"最近的那个圆台"
@@ -810,7 +818,9 @@ class PiController:
             # 判"最该夹的那一个"，不是"画面里有没有目标色"：
             # 否则目标在边上也会回 YES，然后对中去夹正前方那个错球
             width = frame.shape[1] if hasattr(frame, "shape") else 640
-            it = self._pick(items, width)
+            _mode = (getattr(self, "frustum_pick_mode", "largest")
+                     if kind == "frustum" else None)
+            it = self._pick(items, width, mode=_mode)
             if len(items) > 1:
                 self.log("判色：%d 个候选 -> 取 (%d,%d) 面积 %d 颜色 %s"
                          % (len(items), it["cx"], it["cy"], it["area"],
@@ -1506,6 +1516,10 @@ def main():
                     default="center",
                     help="画面里有多个候选时怎么挑：center=靠中+面积大（默认），"
                          "largest=只挑最大，any=谁大算谁")
+    ap.add_argument("--frustum-pick", choices=["largest", "center", "any"],
+                    default="largest",
+                    help="M4 圆台的挑法：largest=挑面积最大（最近，默认），"
+                         "center=靠中（转盘转时容易被远端圆台骗）")
     ap.add_argument("--pick-band", type=float, default=0.35,
                     help="只在夹爪竖直线±这个比例（相对半宽）内找，0.35=中间 35%%；"
                          "相当于把两边裁掉但不丢视野")
@@ -1543,7 +1557,7 @@ def main():
     ap.add_argument("--judge-move-px", type=int, default=60,
                     help="保护时间里目标挪动超过这么多像素就判为"
                          "「转盘要转走了」，回 NO 不夹")
-    ap.add_argument("--align-steps", type=int, default=10, help="最多微调几步")
+    ap.add_argument("--align-steps", type=int, default=20, help="最多微调几步")
     args = ap.parse_args()
 
     if args.demo:
@@ -1613,6 +1627,7 @@ def main():
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.pick_mode = args.pick_mode
     ctrl.pick_band = abs(float(args.pick_band))
+    ctrl.frustum_pick_mode = args.frustum_pick
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_frames = max(int(args.judge_frames), 1)
@@ -1625,12 +1640,15 @@ def main():
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  挑目标=%s(±%.0f%%)  找目标=%s(%d×%dms)  M4=%s  相机=%s"
+          "最多 %d 步  挑球=%s(±%.0f%%)  挑圆台=%s  找目标=%s(%d×%dms)  "
+          "M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,
+             {"largest": "最大(最近)", "center": "靠中",
+              "any": "任意"}[args.frustum_pick],
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
              "只对中一次" if ctrl.m4_center_once else "每次重新对中",

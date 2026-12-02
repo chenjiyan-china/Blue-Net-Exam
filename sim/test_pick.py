@@ -65,6 +65,11 @@ def ball(color, cx, area=6000):
             "r": 40, "area": area, "conf": 3}
 
 
+def fr(color, cx, area=8000):
+    return {"color": color, "kind": "frustum", "shape": "F", "cx": cx,
+            "cy": 250, "r": 40, "area": area, "conf": 3}
+
+
 def main():
     print("=" * 60)
     print(" M3 两个球时挑哪一个")
@@ -107,6 +112,33 @@ def main():
     c = make(items, pick_band=0.35)     # 带子 = 320 ± 112 -> 绿球 100 在带外
     picked = c._pick(items, 640)
     check("挑的是带内的红球", picked["color"] == "red", str(picked["color"]))
+
+
+    print("\n[7] M4 转盘：远的小圆台正好在画面中心，近的大圆台在边上")
+    items = [fr("darkblue", 282, 4000), fr("red", 60, 20000)]
+    c = make(items)
+    c.frustum_pick_mode = "largest"
+    picked = c._pick(items, 640, mode=c.frustum_pick_mode)
+    check("挑的是近的（面积大的）红圆台", picked["color"] == "red",
+          str((picked["color"], picked["area"])))
+    near = c._nearest_frustum(Frame())
+    check("_nearest_frustum 也是它", near["color"] == "red", near["color"])
+
+    print("\n[8] 判色也判这颗近的：目标色在远端（骗不到我们）")
+    check("判色 = False（近的是红）", c._match("frustum", "darkblue", 4) is False)
+
+    print("\n[9] 最近那个就是目标色 -> True")
+    items = [fr("darkblue", 60, 20000), fr("red", 282, 4000)]
+    c = make(items)
+    c.frustum_pick_mode = "largest"
+    check("判色 = True", c._match("frustum", "darkblue", 4) is True)
+
+    print("\n[10] frustum_pick_mode=center 时才用带子（对照）")
+    items = [fr("darkblue", 282, 4000), fr("red", 60, 20000)]
+    c = make(items)
+    picked = c._pick(items, 640, mode="center")
+    check("center 模式挑画面中间的深蓝", picked["color"] == "darkblue",
+          str((picked["color"], picked["area"])))
 
     print("\n" + "=" * 60)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
