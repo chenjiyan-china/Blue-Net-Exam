@@ -160,6 +160,12 @@ class PiController:
         # M4 只对中一次：第一次 M4_TARGET 时把云台对准转盘，
         # 之后转盘转来的新圆台**不再跟着转**（不然一直在追，永远没时间夹）
         self.m4_center_once = True
+        # 转盘在转的时候**不要追**：追就会追到旁边那个圆台
+        self.m4_spin_px = 25          # 一帧挪这么多像素 = 转盘在转
+        self.m4_skip_spin = True      # 在转就跳过对中（等它停）
+        # 判色阶段**不能**发 ARM（板子那一段 AimAllowed()=0，不接微调），
+        # 所以只能在 TARGET 阶段等它停：最多等这么多秒
+        self.m4_wait_stop = 1.5
         self.m4_centered = False
         self.search_dir = "left"
         self.search_step_ms = 250     # 每找一下转多少毫秒
@@ -575,7 +581,7 @@ class PiController:
             if not ok:
                 self.log("%s：摆动时 ARM 没 ACK" % label)
                 return False
-            self.link.wait_done(ms / 1000.0 + 0.8)
+            self._wait_move(ms, True)
             time.sleep(0.06)
             for _ in range(2):             # 丢掉摆动中的旧帧
                 self._grab()
@@ -689,6 +695,28 @@ class PiController:
         return self._pick(items, width,
                           mode=getattr(self, "frustum_pick_mode", "largest"))
 
+    def _m4_is_spinning(self, samples=3):
+        """看圆台是不是自己一直在跑（= 转盘在转）
+
+        做法：连拍几帧，**我们不动**，只看最近圆台的 cx 变化。
+        一帧就挪 >= m4_spin_px 就认为在转。
+
+        返回 (是否在转, 每帧平均漂移 px)
+        """
+        prev = None
+        drift = 0.0
+        for _ in range(max(int(samples), 2)):
+            frame = self._grab()
+            it = self._nearest_frustum(frame) if frame is not None else None
+            if it is not None:
+                if prev is not None:
+                    drift = it["cx"] - prev
+                    if abs(drift) >= self.m4_spin_px:
+                        return True, drift
+                prev = it["cx"]
+            time.sleep(0.06)
+        return False, drift
+
     def on_m4_stop(self, request_id, phase=0):
         """M4：转盘上"最近的那个圆台"
 
@@ -718,6 +746,26 @@ class PiController:
                 self.link.send_aim(request_id, True)
                 self.state = "WAIT_DONE"
                 return
+
+            if self.m4_skip_spin:
+                t_wait = time.time()
+                spinning, drift = self._m4_is_spinning()
+                while (spinning
+                       and time.time() - t_wait < self.m4_wait_stop):
+                    # 转盘还在转：**不追**（追就会追到旁边那个圆台），
+                    # 先等它停；停不下来就当"已对准"让板子继续
+                    time.sleep(0.15)
+                    spinning, drift = self._m4_is_spinning()
+                if spinning:
+                    self.log("M4 对中：转盘一直转（每帧挪 %+d px），"
+                             "这次不追，直接回 AIM OK" % drift)
+                    self.link.send_judge(request_id, True)
+                    self.link.send_aim(request_id, True)
+                    self.state = "WAIT_DONE"
+                    return
+                if drift:
+                    self.log("M4 对中：转盘停了（刚才每帧挪 %+d px），"
+                             "现在开始对中" % drift)
 
             self.log("M4 对中：最近圆台 (%d,%d) 面积 %d（不看颜色）"
                      % (found["cx"], found["cy"], found["area"]))
@@ -919,7 +967,15 @@ class PiController:
             return (it["cx"], it["cy"]) if it else None
         return find
 
-    def visual_center(self, kind=None, want=None, finder=None):
+    def _wait_move(self, ms, wait_done=True):
+        """转完等一下：能等 DONE 就等，不能就按时间估"""
+        if wait_done:
+            self.link.wait_done(ms / 1000.0 + 0.8)
+        else:
+            time.sleep(ms / 1000.0 + 0.15)
+
+    def visual_center(self, kind=None, want=None, finder=None, steps=None,
+                      wait_done=True):
         """把目标转到画面正中（视觉伺服，解决舵机开环漂移）
 
         为什么这么做
@@ -965,7 +1021,8 @@ class PiController:
         prev_ms = 0
         prev_sign = 0
 
-        for step in range(1, self.align_steps + 1):
+        _limit = max(int(steps if steps is not None else self.align_steps), 1)
+        for step in range(1, _limit + 1):
             pos = None
             width = None
             for attempt in range(3):          # 偶尔丢一帧不算丢目标
@@ -1037,14 +1094,14 @@ class PiController:
             if not ok:
                 self.log("对中：ARM 没收到 ACK")
                 return False
-            self.link.wait_done(ms / 1000.0 + 0.8)
+            self._wait_move(ms, wait_done)
 
             # 转完等画面刷新（否则下一帧还是转之前的，会把比例学坏）
             time.sleep(0.06)
             for _ in range(2):
                 self._grab()
 
-        self.log("对中：%d 步还没收敛，放弃" % self.align_steps)
+        self.log("对中：%d 步还没收敛，放弃" % _limit)
         return False
 
     # ---------------- 安置区（工位 5 = 板子的 M5，模块归队友）----------------
@@ -1571,6 +1628,15 @@ def main():
                     default="center",
                     help="画面里有多个候选时怎么挑：center=靠中+面积大（默认），"
                          "largest=只挑最大，any=谁大算谁")
+    ap.add_argument("--m4-spin-px", type=int, default=25,
+                    help="M4 连拍几帧，最近圆台每帧挪超过这么多像素就认为"
+                         "「转盘在转」，此时不追（默认 25）")
+    ap.add_argument("--m4-no-skip-spin", dest="m4_skip_spin",
+                    action="store_false", default=True,
+                    help="转盘在转时也照样对中（老行为，会追到旁边那个）")
+    ap.add_argument("--m4-wait-stop", type=float, default=1.5,
+                    help="M4 发现转盘在转时，最多等它停多久（秒，默认 1.5）；"
+                         "等不到就不追，直接回 AIM OK")
     ap.add_argument("--frustum-pick", choices=["largest", "center", "any"],
                     default="largest",
                     help="M4 圆台的挑法：largest=挑面积最大（最近，默认），"
@@ -1687,6 +1753,9 @@ def main():
     ctrl.pick_band = abs(float(args.pick_band))
     ctrl.track_px = max(int(args.track_px), 0)   # 0 = 关闭跟踪
     ctrl.frustum_pick_mode = args.frustum_pick
+    ctrl.m4_spin_px = max(int(args.m4_spin_px), 1)
+    ctrl.m4_skip_spin = args.m4_skip_spin
+    ctrl.m4_wait_stop = max(float(args.m4_wait_stop), 0.0)
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_frames = max(int(args.judge_frames), 1)
