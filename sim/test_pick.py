@@ -152,15 +152,19 @@ def main():
 
     # 对中第一帧：中间那颗被"底部忽略线"吃掉，只剩边上的
     only_edge = [ball("red", 35, area=6000)]
+    finder = c._finder_kind("ball", "red")
     c.detect = lambda f: {"items": [dict(i) for i in only_edge], "bucket": None}
-    pos = c._finder_kind("ball", "red")(Frame())
-    check("找不到就返回 None（不改对别的球）", pos is None, str(pos))
+    pos = finder(Frame())
+    check("第一帧丢：先返回 None（不急着改对别的球）", pos is None, str(pos))
+    pos = finder(Frame())
+    check("第二帧还是丢：改认当前这颗（不再硬找旧位置）",
+          pos is not None and pos[0] == 35, str(pos))
 
-    # 摆一圈回来，中间那颗又出现
+    # 改认之后要保持一致：画面里出现两颗时，继续跟"已认下的那颗"
     items = [ball("red", 339), ball("red", 35, area=6000)]
     c.detect = lambda f: {"items": [dict(i) for i in items], "bucket": None}
-    pos = c._finder_kind("ball", "red")(Frame())
-    check("找回后还是那颗 339", pos and pos[0] == 339, str(pos))
+    pos = finder(Frame())
+    check("改认后保持一致（跟 35，不再来回跳）", pos and pos[0] == 35, str(pos))
 
     print("\n[12] 判色那颗真的走了（超时/跑远）：允许按常规挑")
     c2 = make([ball("red", 320)])

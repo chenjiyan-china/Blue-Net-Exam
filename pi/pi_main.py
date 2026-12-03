@@ -864,6 +864,8 @@ class PiController:
             sc = self._detect_scene(frame, want=kind)
             items = [it for it in sc.get("items") or [] if it["kind"] == kind]
             if not items:
+                # 这一帧什么都没看到也算"丢一帧"，让下一帧放宽搜索半径
+                self._track_relax = True
                 return None
             if want:
                 same = [it for it in items if it["color"] == want]
@@ -875,7 +877,8 @@ class PiController:
             valid_prev = (prev is not None and
                           time.time() - prev[2] <= getattr(self,
                                                            "track_seconds",
-                                                           6.0))
+                                                           6.0)
+                          and getattr(self, "track_px", 200) > 0)
             if valid_prev:
                 pcx, pcy, _pts = prev
                 # 跟丢过一帧就把搜索半径放宽，免得"车转回来后不认识了"
@@ -889,10 +892,24 @@ class PiController:
                     self._last_pick = (it["cx"], it["cy"], time.time())
                     self._track_relax = False
                     return it["cx"], it["cy"]
-                # 判色那颗不见了 —— **不要**改对旁边的球，交给上层摆动找回
-                self._track_relax = True
-                self.log("⚠ 对中：判色认定的那颗 (%d,%d) 不见了，"
-                         "不改对别的球，先摆一圈找回" % (pcx, pcy))
+                # 判色那颗不见了。
+                # 第一帧先别急：可能是闪了一下（高光/忽略线），返回 None 让
+                # visual_center 再拍两帧看看。
+                if not getattr(self, "_track_relax", False):
+                    self._track_relax = True
+                    self.log("对中：判色那颗 (%d,%d) 这一帧没看到，再看一帧"
+                             % (pcx, pcy))
+                    return None
+                # 连续几帧都不见了 —— 不再硬找它，按当前画面挑最近的那颗，
+                # 免得为了"找回旧位置"摆一大圈，把云台甩偏
+                it = self._pick(items, width)
+                if it:
+                    self.log("对中：遍找 (%d,%d) 没有再核到旧位置，"
+                             "改认当前这颗 (%d,%d)"
+                             % (pcx, pcy, it["cx"], it["cy"]))
+                    self._last_pick = (it["cx"], it["cy"], time.time())
+                    self._track_relax = False
+                    return it["cx"], it["cy"]
                 return None
 
             # ② 没有记录才按常规挑
@@ -1560,7 +1577,7 @@ def main():
                          "center=靠中（转盘转时容易被远端圆台骗）")
     ap.add_argument("--track-px", type=int, default=200,
                     help="对中时允许离'判色认定的那颗'多远（像素，默认 200）；"
-                         "调小=更死跟判的那颗")
+                         "调小=更死跟判的那颗；**0=关掉跟踪**（旧行为）")
     ap.add_argument("--pick-band", type=float, default=0.35,
                     help="只在夹爪竖直线±这个比例（相对半宽）内找，0.35=中间 35%%；"
                          "相当于把两边裁掉但不丢视野")
@@ -1668,7 +1685,7 @@ def main():
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.pick_mode = args.pick_mode
     ctrl.pick_band = abs(float(args.pick_band))
-    ctrl.track_px = max(int(args.track_px), 1)
+    ctrl.track_px = max(int(args.track_px), 0)   # 0 = 关闭跟踪
     ctrl.frustum_pick_mode = args.frustum_pick
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
@@ -1682,8 +1699,8 @@ def main():
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  挑球=%s(±%.0f%%)  挑圆台=%s  找目标=%s(%d×%dms)  "
-          "M4=%s  相机=%s"
+          "最多 %d 步  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
+          "找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
@@ -1691,6 +1708,7 @@ def main():
              ctrl.pick_band * 100,
              {"largest": "最大(最近)", "center": "靠中",
               "any": "任意"}[args.frustum_pick],
+             ("%dpx" % args.track_px) if args.track_px > 0 else "关",
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
              "只对中一次" if ctrl.m4_center_once else "每次重新对中",
