@@ -32,7 +32,12 @@ COLORS = {
 }
 
 # 蓝色按亮度再分浅/深（两者饱和度都拉满，只能靠 V 分）
-BLUE_SPLIT_V = 130
+#
+# ⚠ 2026-12-03 现场标定：深蓝圆台 V 中位数 155（p10 117 / p90 212），
+#   原来 130 会把它判成"浅蓝"。放到 185，深蓝就稳定落在 darkblue。
+#   浅蓝圆台实测 V 明显更高（>200）。要现场微调就用环境变量：
+#       export CAR_BLUE_SPLIT_V=175
+BLUE_SPLIT_V = int(os.environ.get("CAR_BLUE_SPLIT_V", "185"))
 BLUE_LIGHT = "lightblue"
 BLUE_DARK = "darkblue"
 
@@ -232,6 +237,8 @@ def assign_blues(items, palette):
 
     if has_d and has_l and len(blues) >= 1:
         vs = sorted(it.get("v", 0) for it in blues)
+        # 只有一个蓝物体时"相对高低"没意义（中位切会等于它自己的 V），
+        # 只能用固定阈值 —— 否则同一个圆台会随曝光在深浅之间来回跳
         cut = vs[len(vs) // 2] if len(vs) > 1 else BLUE_SPLIT_V
         for it in blues:
             it["color"] = BLUE_LIGHT if it.get("v", 0) >= cut else BLUE_DARK

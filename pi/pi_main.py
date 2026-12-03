@@ -1652,6 +1652,9 @@ def main():
                          "相机和夹爪不共线时用它补偿：正数=目标要停在中心右边")
     ap.add_argument("--tol-px", type=int, default=20,
                     help="居中容差（像素），默认 20（现场实测 50 太大，夹爪会顶到球）")
+    ap.add_argument("--blue-split-v", type=int, default=185,
+                    help="浅蓝/深蓝的亮度分界（默认 185，现场标定：深蓝 V≈155，"
+                         "浅蓝 >200）。调大=更多判深蓝")
     ap.add_argument("--min-area", type=int, default=300,
                     help="检测最小面积（像素），目标远/小就调小，默认 300")
     ap.add_argument("--m4-center-once", dest="m4_center_once",
@@ -1760,6 +1763,12 @@ def main():
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_frames = max(int(args.judge_frames), 1)
     ctrl.judge_move_px = args.judge_move_px
+    try:
+        import detect_scene_v3 as _v3
+        _v3.BLUE_SPLIT_V = int(args.blue_split_v)
+        print("浅蓝/深蓝分界 V = %d" % _v3.BLUE_SPLIT_V)
+    except Exception as e:
+        print("⚠ 设置 blue-split-v 失败：%s" % e)
     ctrl.min_area = args.min_area
     ctrl.m4_center_once = args.m4_center_once
     ctrl.search_dir = args.search_dir
