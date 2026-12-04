@@ -65,6 +65,9 @@ car/
 | `cam_devices.py` | 相机分配工具：列出设备 / 绑定角色 / 自检 |
 | `cam_kill.py` | 清掉占着相机的残留进程（`car.service` 的 `ExecStartPre` 会调用）|
 | `selfcheck.py` | 一条命令看环境缺什么（库、相机、串口、队友模块）|
+| `colors.py` | 颜色名字 → BGR/HSV 的公共常量（画框、日志用）|
+| `vscode_reset.sh` | 清 VS Code 远程缓存（远程连不上时用）|
+| `network-config.pi` | 网络配置模板（静态 IP / 热点）|
 | `cleanup_dev.py` | 上车前清理调试文件；会自动保护"被自启动引用"的文件 |
 | `diag_ball.py` | 球识别诊断：连拍多帧，打印两路检测各自看到什么 |
 | `diag_blue.py` | 浅蓝/深蓝标定：打印 V 中位数，判断该把分界定在哪 |
