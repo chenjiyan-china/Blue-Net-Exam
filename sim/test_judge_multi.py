@@ -123,6 +123,21 @@ def main():
     check("挑到面积大的红", picked and picked["color"] == "red",
           str(picked and (picked["color"], picked["area"])))
 
+
+    print("\n[8] 只有画面边缘的红色（x=600）-> 带子外，判 NO")
+    c = build([[fr("red", 600, cy=40, area=15000)]])
+    check("NO（边缘不参与判定）", judge(c) is False, str(c._sent[:1]))
+
+    print("\n[9] 近处红色(y=350) + 边缘红色(y=40) -> 挑近的，YES")
+    c = build([[fr("red", 300, cy=350, area=12000),
+                fr("red", 600, cy=40, area=25000)]])
+    check("YES（挑的是近处那颗）", judge(c) is True, str(c._sent[:1]))
+
+    print("\n[10] 近处是蓝、边缘是红 -> 挑近的蓝 -> NO（不被边缘红骗）")
+    c = build([[fr("darkblue", 300, cy=350, area=12000),
+                fr("red", 600, cy=40, area=25000)]])
+    check("NO", judge(c) is False, str(c._sent[:1]))
+
     print("\n" + "=" * 62)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 62)

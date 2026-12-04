@@ -31,12 +31,18 @@ COLORS = {
     "black":  {"draw": (160, 160, 160), "ranges": [((0, 0, 0), (180, 255, 60))]},
 }
 
-# 蓝色按亮度再分浅/深（两者饱和度都拉满，只能靠 V 分）
+# 浅蓝 / 深蓝怎么分
 #
-# ⚠ 2026-12-03 现场标定：深蓝圆台 V 中位数 155（p10 117 / p90 212），
-#   原来 130 会把它判成"浅蓝"。放到 185，深蓝就稳定落在 darkblue。
-#   浅蓝圆台实测 V 明显更高（>200）。要现场微调就用环境变量：
-#       export CAR_BLUE_SPLIT_V=175
+# ⚠ 2026-12-04 现场实测（两个圆台同时出现在画面里，转盘停稳）：
+#     深蓝：H≈117  S≈255  V≈155
+#     浅蓝：H≈105  S≈215  V≈170
+#   -> **V 几乎分不开（155 vs 170）**，而 H 有明显间隔（105 vs 117）。
+#   所以主判据用 H，V 只在拿不到 H 时兜底。
+#
+#   现场要微调：
+#       export CAR_BLUE_SPLIT_H=111     # H <= 它 -> 浅蓝；> 它 -> 深蓝
+#       export CAR_BLUE_SPLIT_V=185     # 兜底（只在没算出 H 时用）
+BLUE_SPLIT_H = int(os.environ.get("CAR_BLUE_SPLIT_H", "111"))
 BLUE_SPLIT_V = int(os.environ.get("CAR_BLUE_SPLIT_V", "185"))
 BLUE_LIGHT = "lightblue"
 BLUE_DARK = "darkblue"
@@ -200,10 +206,34 @@ def classify(d):
     return "frustum", 1
 
 
+def _hue_of(it):
+    """取一个检测结果的色相：原始 d 里叫 hue，转成 item 后叫 hsv[0]"""
+    h = it.get("hue")
+    if h is not None:
+        return h
+    hsv = it.get("hsv")
+    return hsv[0] if hsv else None
+
+
 def blue_split(hsv, d):
-    """蓝色再分浅蓝/深蓝：取目标区域里 V 的均值"""
-    if d.get("v"):
-        return (BLUE_LIGHT if d["v"] >= BLUE_SPLIT_V else BLUE_DARK), d["v"]
+    """浅蓝 / 深蓝怎么分：**先看色相 H，拿不到再看亮度 V**
+
+    为什么改成 H：现场两个圆台同时出现时，深蓝 H≈117 / 浅蓝 H≈105，
+    而两者的 V 只差 15（155 vs 170），V 分不开、还随曝光漂。
+
+    返回 (颜色名, 用于判定的数值)
+    """
+    # 自己从轮廓里算 —— 不在 d 上取，避免"hue 还没填"时退化成看 V
+    h = None
+    try:
+        m = np.zeros(hsv.shape[:2], np.uint8)
+        cv2.drawContours(m, [d["contour"]], -1, 255, -1)
+        h = int(cv2.mean(hsv[:, :, 0], mask=m)[0])
+    except Exception:
+        h = d.get("hue")
+    if h:
+        # H 越偏青（小）越浅：浅蓝 105 / 深蓝 117
+        return (BLUE_LIGHT if h <= BLUE_SPLIT_H else BLUE_DARK), int(h)
     m = np.zeros(hsv.shape[:2], np.uint8)
     cv2.drawContours(m, [d["contour"]], -1, 255, -1)
     v = cv2.mean(hsv[:, :, 2], mask=m)[0]
@@ -236,16 +266,18 @@ def assign_blues(items, palette):
         return items
 
     if has_d and has_l and len(blues) >= 1:
-        vs = sorted(it.get("v", 0) for it in blues)
-        # 只有一个蓝物体时"相对高低"没意义（中位切会等于它自己的 V），
-        # 只能用固定阈值 —— 否则同一个圆台会随曝光在深浅之间来回跳
-        cut = vs[len(vs) // 2] if len(vs) > 1 else BLUE_SPLIT_V
+        # 两个蓝都在场：按 H 分（浅蓝更偏青），**不用相对 V**：
+        # 现场实测两者 V 只差 15，还会随曝光一起漂
         for it in blues:
-            it["color"] = BLUE_LIGHT if it.get("v", 0) >= cut else BLUE_DARK
+            h = _hue_of(it)
+            it["color"] = (BLUE_LIGHT if h and h <= BLUE_SPLIT_H
+                           else BLUE_DARK)
         return items
 
+    # 没给色板（或色板里没有蓝）：同样按 H 分，V 只在拿不到 H 时兜底
     for it in blues:
-        it["color"] = BLUE_LIGHT if it.get("v", 0) >= BLUE_SPLIT_V else BLUE_DARK
+        h = _hue_of(it)
+        it["color"] = (BLUE_LIGHT if h and h <= BLUE_SPLIT_H else BLUE_DARK)
     return items
 
 

@@ -228,7 +228,11 @@ class PiController:
         self.pick_band = 0.35
         # 圆台（M4 转盘）用另一套：转盘在转，远端圆台会从画面中间飘过，
         # 按"靠中"挑会挑错；而透视下**面积大 = 离得近**，所以挑最大的。
-        self.frustum_pick_mode = "largest"
+        # lowest = 挑画面最下方的（相机俯视转盘时，越近越靠下）
+        self.frustum_pick_mode = "lowest"
+        # 判色时只看"夹爪竖直线 ±judge_band×半宽"内的圆台；
+        # 画面边缘的圆台**不参与判定**（现场：边缘那颗一出现就被判 YES）
+        self.judge_band = 0.55
         # 判色时认定的那颗（cx, cy, 时间）；对中时优先找它，
         # 免得"判的是中间这颗、对的却是边上那颗"
         self._last_pick = None
@@ -714,8 +718,13 @@ class PiController:
 
         return max(cand, key=score)
 
-    def _nearest_frustum(self, frame):
-        """画面里最近（面积最大）的那个圆台，不判颜色"""
+    def _nearest_frustum(self, frame, band=None):
+        """画面里"眼前那个"圆台，不判颜色
+
+        band = None  -> 全画面挑（对中用）：按 frustum_pick_mode（默认 lowest）
+        band = 0.55  -> 只在夹爪竖直线 ±0.55×半宽内挑（判色用）：
+                        画面边缘的圆台直接不算，返回 None
+        """
         try:
             sc = self._detect_scene(frame, want="frustum")
         except Exception as e:
@@ -725,8 +734,17 @@ class PiController:
         if not items:
             return None
         width = frame.shape[1] if hasattr(frame, "shape") else 640
+        if band:
+            tx = width / 2.0 + getattr(self, "aim_offset_px", 0)
+            lim = abs(float(band)) * width / 2.0
+            inside = [it for it in items if abs(it["cx"] - tx) <= lim]
+            if not inside:
+                self.log("（%d 个圆台都在边缘，不在 ±%.0fpx 内）"
+                         % (len(items), lim))
+                return None
+            items = inside
         return self._pick(items, width,
-                          mode=getattr(self, "frustum_pick_mode", "largest"))
+                          mode=getattr(self, "frustum_pick_mode", "lowest"))
 
     def _m4_is_spinning(self, samples=None):
         """看圆台是不是自己一直在跑（= 转盘在转）
@@ -947,7 +965,8 @@ class PiController:
         picks = []
         for i in range(frames):
             frame = self._grab()
-            it = self._nearest_frustum(frame) if frame is not None else None
+            it = (self._nearest_frustum(frame, band=self.judge_band)
+                  if frame is not None else None)
             if it is None:
                 self.log("  帧 %d：没看到圆台" % (i + 1))
                 picks.append(None)
@@ -1829,6 +1848,9 @@ def main():
                     help="M4 判色连看几帧（默认 3；每帧都必须是目标色才算数）")
     ap.add_argument("--judge-votes", type=int, default=0,
                     help="需要几帧是目标色（默认 0 = 全部帧都要）")
+    ap.add_argument("--judge-band", type=float, default=0.55,
+                    help="判色时只看夹爪竖直线 ±这个比例（相对半宽）内的圆台，"
+                         "画面边缘的不参与（默认 0.55）")
     ap.add_argument("--judge-same-px", type=int, default=60,
                     help="这几帧里目标色位置最多差多少像素（默认 60，"
                          "超过就认为换了颗 -> NO）")
@@ -1924,6 +1946,7 @@ def main():
     ctrl.judge_frames = max(int(args.judge_frames), 1)
     ctrl.judge_votes = max(int(args.judge_votes), 0)
     ctrl.judge_same_px = max(int(args.judge_same_px), 1)
+    ctrl.judge_band = abs(float(args.judge_band))
     ctrl.judge_move_px = args.judge_move_px
     try:
         import detect_scene_v3 as _v3
@@ -1948,7 +1971,9 @@ def main():
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,
              {"largest": "最大", "lowest": "最下(最近)", "center": "靠中",
-              "any": "任意"}[args.frustum_pick],
+              "any": "任意"}[args.frustum_pick]
+             if args.frustum_pick != "lowest"
+             else "最下(最近)/边缘%.0f%%忽略" % (ctrl.judge_band * 100),
              ("%dpx" % args.track_px) if args.track_px > 0 else "关",
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
