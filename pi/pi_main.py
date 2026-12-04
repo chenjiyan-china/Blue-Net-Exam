@@ -173,6 +173,12 @@ class PiController:
         self.m4_wait_stop = 1.5
         # 桶口找不到也让它放：ok = 回 AIM OK（盲放，默认），fail = 老行为
         self.bucket_fallback_ok = True
+        # M4 第几次"识别成功"才真的让板子夹（1=第一次就夹，默认）
+        # 2 = 跳过第一轮，等目标转走一圈后再夹
+        self.m4_grab_on = 1
+        self.m4_success_count = 0     # 本次 M4 已识别成功几次
+        self.m4_skip_silence = 0.0    # 跳过后静默多少秒（期间一概回 NO）
+        self.m4_skip_until = 0.0
         self.m4_centered = False
         self.search_dir = "left"
         self.search_step_ms = 250     # 每找一下转多少毫秒
@@ -468,8 +474,10 @@ class PiController:
             #                      idx=1 转盘停了再判颜色
             self.on_m4_stop(request_id, phase=obj_index)
             return
-        # 走到别的工位 -> 下次再来 M4 重新对中一次
+        # 走到别的工位 -> 下次再来 M4 重新对中一次，识别计数也清零
         self.m4_centered = False
+        self.m4_success_count = 0
+        self.m4_skip_until = 0.0
         if station == 3 and obj_index == 0:
             # M3 的"桶口"：夹着球去放的时候，只要把桶口转到正中，不判颜色
             # （板子这一段不消费 RSP，只等 ARM/DONE/AIM）
@@ -865,6 +873,27 @@ class PiController:
                          % (abs(again["cx"] - before),
                             int((time.time() - _t0) * 1000)))
 
+        # ---- "先不夹，等下一轮再夹"（--m4-grab-on N）----
+        if matched:
+            self.m4_success_count += 1
+            now = time.time()
+            if self.m4_skip_until and now < self.m4_skip_until:
+                self.log("M4 判色：还在静默期（剩 %.1f 秒），这一轮也回 NO"
+                         % (self.m4_skip_until - now))
+                matched = False
+            elif self.m4_success_count < max(int(self.m4_grab_on), 1):
+                if self.m4_skip_silence > 0:
+                    self.m4_skip_until = now + self.m4_skip_silence
+                self.log("M4 判色：第 %d 次识别成功（要第 %d 次才夹）"
+                         "-> 这一轮回 NO，让目标转走%s"
+                         % (self.m4_success_count, self.m4_grab_on,
+                            "，静默 %.1f 秒" % self.m4_skip_silence
+                            if self.m4_skip_silence > 0 else ""))
+                matched = False
+            else:
+                self.log("M4 判色：第 %d 次识别成功 -> 可以夹"
+                         % self.m4_success_count)
+
         self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
                  % (found["color"], want or "?", "YES" if matched else "NO"))
         self.link.send_judge(request_id, matched)
@@ -875,6 +904,8 @@ class PiController:
             return
 
         # 颜色对 -> 板子直接去夹（这一阶段它不接微调）
+        self.m4_success_count = 0        # 夹过了，下一轮重新数
+        self.m4_skip_until = 0.0
         self.state = "WAIT_DONE"
 
     def _finder_frustum(self, frame):
@@ -1671,6 +1702,11 @@ def main():
     ap.add_argument("--m4-no-skip-spin", dest="m4_skip_spin",
                     action="store_false", default=True,
                     help="转盘在转时也照样对中（老行为，会追到旁边那个）")
+    ap.add_argument("--m4-grab-on", type=int, default=1,
+                    help="M4 第几次识别成功才夹（默认 1=第一次就夹；"
+                         "2=跳过第一轮，等目标转走后再夹）")
+    ap.add_argument("--m4-skip-silence", type=float, default=0.0,
+                    help="跳过第一轮之后，静默多少秒（期间一律回 NO，默认 0）")
     ap.add_argument("--m4-wait-stop", type=float, default=1.5,
                     help="M4 发现转盘在转时，最多等它停多久（秒，默认 1.5）；"
                          "等不到就不追，直接回 AIM OK")
@@ -1801,6 +1837,8 @@ def main():
     ctrl.m4_spin_gap = max(float(args.m4_spin_gap), 0.01)
     ctrl.m4_spin_samples = max(int(args.m4_spin_samples), 2)
     ctrl.m4_skip_spin = args.m4_skip_spin
+    ctrl.m4_grab_on = max(int(args.m4_grab_on), 1)
+    ctrl.m4_skip_silence = max(float(args.m4_skip_silence), 0.0)
     ctrl.m4_wait_stop = max(float(args.m4_wait_stop), 0.0)
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
@@ -1833,7 +1871,9 @@ def main():
              ("%dpx" % args.track_px) if args.track_px > 0 else "关",
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
-             "只对中一次" if ctrl.m4_center_once else "每次重新对中",
+             ("只对中一次" if ctrl.m4_center_once else "每次重新对中")
+             + ("/第%d次夹" % ctrl.m4_grab_on if ctrl.m4_grab_on > 1
+                else ""),
              cam_dev or "未找到"))
     ctrl.task_colors = task_colors
     ctrl.mode = args.mode
