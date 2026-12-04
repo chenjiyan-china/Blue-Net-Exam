@@ -175,6 +175,7 @@ class PiController:
         self.bucket_fallback_ok = True
         # M4 第几次"识别成功"才真的让板子夹（1=第一次就夹，默认）
         # 2 = 跳过第一轮，等目标转走一圈后再夹
+        self.m4_search = True          # 没看到圆台时左右摆一摆找
         self.m4_grab_on = 1
         self.m4_success_count = 0     # 本次 M4 已识别成功几次
         self.m4_skip_silence = 0.0    # 跳过后静默多少秒（期间一概回 NO）
@@ -772,6 +773,20 @@ class PiController:
             found = self._nearest_frustum(frame)
             if found:
                 break
+        # 已经对过中（m4_center_once）就别为了"找圆台"再摆 —— 反正也不打算转
+        _already = (phase == 0 and self.m4_center_once and self.m4_centered)
+        if not found and phase == 0 and self.m4_search and not _already:
+            # 圆台可能刚好被转到视野外：先左右摆一摆找（对中阶段允许发 ARM）
+            self.log("M4 对中：画面里没看到圆台，左右摆一摆找")
+            if self._look_around(self._finder_frustum, "找圆台"):
+                frame = self._grab()
+                found = self._nearest_frustum(frame) if frame is not None else None
+                if found:
+                    self.log("M4 对中：摆动后看到圆台 (%d,%d) 面积 %d"
+                             % (found["cx"], found["cy"], found["area"]))
+                else:
+                    self.log("M4 对中：摆动时看到过，再拍一帧没抓到，继续按对中流程走")
+
         if not found:
             self.log("M4 阶段 %d：画面里没看到圆台 -> NO" % phase)
             self.link.send_judge(request_id, False)
@@ -1702,6 +1717,9 @@ def main():
     ap.add_argument("--m4-no-skip-spin", dest="m4_skip_spin",
                     action="store_false", default=True,
                     help="转盘在转时也照样对中（老行为，会追到旁边那个）")
+    ap.add_argument("--m4-no-search", dest="m4_search",
+                    action="store_false", default=True,
+                    help="M4 没看到圆台时不要左右摆动去找（默认会找）")
     ap.add_argument("--m4-grab-on", type=int, default=2,
                     help="M4 第几次识别成功才夹（默认 1=第一次就夹；"
                          "2=跳过第一轮，等目标转走后再夹）")
@@ -1837,6 +1855,7 @@ def main():
     ctrl.m4_spin_gap = max(float(args.m4_spin_gap), 0.01)
     ctrl.m4_spin_samples = max(int(args.m4_spin_samples), 2)
     ctrl.m4_skip_spin = args.m4_skip_spin
+    ctrl.m4_search = args.m4_search
     ctrl.m4_grab_on = max(int(args.m4_grab_on), 1)
     ctrl.m4_skip_silence = max(float(args.m4_skip_silence), 0.0)
     ctrl.m4_wait_stop = max(float(args.m4_wait_stop), 0.0)
