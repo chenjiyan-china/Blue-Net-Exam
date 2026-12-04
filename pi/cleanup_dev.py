@@ -29,11 +29,14 @@ DEV_ONLY = [
     "webcam.py",          # 颜色相机网页预览
     "webcam_qr.py",       # 二维码相机预览
     "diag_ball.py",       # 球识别诊断
+    "diag_blue.py",       # 深蓝/浅蓝标定
+    "diag_spin.py",       # 转盘转速标定
     "cam_kill.py",        # 清相机的进程 —— car.service 的 ExecStartPre 会用它！
     "start_car.sh",       # crontab @reboot 用的启动包装（用 systemd 就不需要）
     "install_cron.sh",    # 装 crontab 自启用
     "install_service.sh", # 装 systemd 服务用
     "vscode_reset.sh",    # 清 VS Code 远程缓存
+    "network-config.pi",  # 网络配置模板（配好就不用了）
 ]
 
 # ❌ 产物
@@ -52,6 +55,8 @@ TOOLS = [
 ]
 
 # 🟢 运行必需 —— 永远不删，删完还要检查它们还在
+#    （cam_kill.py 虽然算调试工具，但 car.service 的 ExecStartPre 会引用它，
+#      cleanup 会自动检测到"被自启动引用"并保留）
 REQUIRED = [
     "pi_main.py",
     "serial_link.py",

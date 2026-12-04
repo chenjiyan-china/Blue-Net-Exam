@@ -161,11 +161,18 @@ class PiController:
         # 之后转盘转来的新圆台**不再跟着转**（不然一直在追，永远没时间夹）
         self.m4_center_once = True
         # 转盘在转的时候**不要追**：追就会追到旁边那个圆台
-        self.m4_spin_px = 25          # 一帧挪这么多像素 = 转盘在转
+        # 判"转盘在转"的阈值：像素/秒（不是像素/帧，帧间隔不稳定）
+        # 现场视频实测：转速约 17.7°/s，圆台直径约 230px（派视角），
+        # 折算线速度约 150~200 px/s —— 阈值取 80，正常情况下留足余量
+        self.m4_spin_px_s = 80.0
+        self.m4_spin_gap = 0.05       # 两次采样间隔（秒）
+        self.m4_spin_samples = 4      # 采样几帧
         self.m4_skip_spin = True      # 在转就跳过对中（等它停）
         # 判色阶段**不能**发 ARM（板子那一段 AimAllowed()=0，不接微调），
         # 所以只能在 TARGET 阶段等它停：最多等这么多秒
         self.m4_wait_stop = 1.5
+        # 桶口找不到也让它放：ok = 回 AIM OK（盲放，默认），fail = 老行为
+        self.bucket_fallback_ok = True
         self.m4_centered = False
         self.search_dir = "left"
         self.search_step_ms = 250     # 每找一下转多少毫秒
@@ -633,12 +640,23 @@ class PiController:
                 else:
                     self.log("桶口对中：摆动时看到过，直接进对中循环")
             else:
-                self.log("桶口对中：摆动也没找到 -> AIM FAIL")
+                if self.bucket_fallback_ok:
+                    # 找不到桶也别让整车停在这儿：告诉板子"可以放"，
+                    # 由它走固定的放置动作（盲放）。位置靠车自己停得准不准。
+                    self.log("桶口对中：摆动也没找到 -> 按 --bucket-fallback ok "
+                             "仍然回 AIM OK（盲放）")
+                    self.link.send_aim(request_id, True)
+                    self.state = "WAIT_DONE"
+                    return
+                self.log("桶口对中：摆动也没找到 -> AIM FAIL（--bucket-fallback fail）")
                 self.link.send_aim(request_id, False)
                 self.state = "WAIT_STOP"
                 return
         if self.mode == "servo":
             ok = self.visual_center(finder=self._finder_bucket)
+            if not ok and self.bucket_fallback_ok:
+                self.log("桶口对中没收敛 -> 按 --bucket-fallback ok 仍然回 AIM OK")
+                ok = True
         else:
             ok = True
         self._finish_aim(request_id, ok)
@@ -695,27 +713,42 @@ class PiController:
         return self._pick(items, width,
                           mode=getattr(self, "frustum_pick_mode", "largest"))
 
-    def _m4_is_spinning(self, samples=3):
+    def _m4_is_spinning(self, samples=None):
         """看圆台是不是自己一直在跑（= 转盘在转）
 
-        做法：连拍几帧，**我们不动**，只看最近圆台的 cx 变化。
-        一帧就挪 >= m4_spin_px 就认为在转。
+        做法：连拍几帧（**我们不动**），量最近圆台的 cx 漂移**速度**。
 
-        返回 (是否在转, 每帧平均漂移 px)
+        为什么用 px/秒而不是 px/帧：抓帧间隔不稳定（租约取最新帧只要几毫秒，
+        直连要 30~60 ms），按"每帧多少像素"判会时灵时不灵。按时间归一化以后，
+        阈值和帧率无关。
+
+        判定：至少 2 段位移的方向一致，且平均速率 >= m4_spin_px_s。
+
+        返回 (是否在转, 速率 px/秒，带符号)
         """
-        prev = None
-        drift = 0.0
-        for _ in range(max(int(samples), 2)):
+        samples = int(samples or self.m4_spin_samples or 4)
+        pts = []
+        for _ in range(max(samples, 3)):
             frame = self._grab()
             it = self._nearest_frustum(frame) if frame is not None else None
             if it is not None:
-                if prev is not None:
-                    drift = it["cx"] - prev
-                    if abs(drift) >= self.m4_spin_px:
-                        return True, drift
-                prev = it["cx"]
-            time.sleep(0.06)
-        return False, drift
+                pts.append((time.time(), it["cx"]))
+            time.sleep(self.m4_spin_gap)
+
+        if len(pts) < 2:
+            return False, 0.0
+
+        # 相邻两点的速率
+        rates = []
+        for (t0, x0), (t1, x1) in zip(pts, pts[1:]):
+            dt = max(t1 - t0, 1e-3)
+            rates.append((x1 - x0) / dt)
+        # 只保留方向一致的那些
+        same = [r for r in rates if r * rates[0] > 0]
+        rate = sum(same) / len(same) if same else 0.0
+
+        spinning = len(same) >= max(len(rates) - 1, 1) and abs(rate) >= self.m4_spin_px_s
+        return spinning, rate
 
     def on_m4_stop(self, request_id, phase=0):
         """M4：转盘上"最近的那个圆台"
@@ -757,14 +790,14 @@ class PiController:
                     time.sleep(0.15)
                     spinning, drift = self._m4_is_spinning()
                 if spinning:
-                    self.log("M4 对中：转盘一直转（每帧挪 %+d px），"
+                    self.log("M4 对中：转盘一直转（%+.0f px/s），"
                              "这次不追，直接回 AIM OK" % drift)
                     self.link.send_judge(request_id, True)
                     self.link.send_aim(request_id, True)
                     self.state = "WAIT_DONE"
                     return
                 if drift:
-                    self.log("M4 对中：转盘停了（刚才每帧挪 %+d px），"
+                    self.log("M4 对中：转盘慢下来了（%+.0f px/s），"
                              "现在开始对中" % drift)
 
             self.log("M4 对中：最近圆台 (%d,%d) 面积 %d（不看颜色）"
@@ -1628,9 +1661,13 @@ def main():
                     default="center",
                     help="画面里有多个候选时怎么挑：center=靠中+面积大（默认），"
                          "largest=只挑最大，any=谁大算谁")
-    ap.add_argument("--m4-spin-px", type=int, default=25,
-                    help="M4 连拍几帧，最近圆台每帧挪超过这么多像素就认为"
-                         "「转盘在转」，此时不追（默认 25）")
+    ap.add_argument("--m4-spin-px-s", type=float, default=80.0,
+                    help="M4 判「转盘在转」的速度阈值（像素/秒，默认 80）。"
+                         "圆台漂得比这快就不对中")
+    ap.add_argument("--m4-spin-gap", type=float, default=0.05,
+                    help="M4 连拍采样间隔（秒，默认 0.05）")
+    ap.add_argument("--m4-spin-samples", type=int, default=4,
+                    help="M4 连拍几帧判断（默认 4）")
     ap.add_argument("--m4-no-skip-spin", dest="m4_skip_spin",
                     action="store_false", default=True,
                     help="转盘在转时也照样对中（老行为，会追到旁边那个）")
@@ -1674,6 +1711,9 @@ def main():
                     help="找不到桶时左右摆动一步多少 ms（0=不搜，默认 250）")
     ap.add_argument("--bucket-sweep-rounds", type=int, default=2,
                     help="摆动几轮（每轮 +a/-2a/+2a/-a，回到原位，默认 2）")
+    ap.add_argument("--bucket-fallback", choices=["fail", "ok"], default="ok",
+                    help="桶口找不到 / 对不上时怎么办：ok=仍然回 AIM OK（盲放，默认），"
+                         "fail=回 AIM FAIL（板子会停住）")
     ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
                     help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
     ap.add_argument("--judge-frames", type=int, default=1,
@@ -1752,11 +1792,14 @@ def main():
     ctrl.cam_dev = cam_dev
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
+    ctrl.bucket_fallback_ok = (args.bucket_fallback == "ok")
     ctrl.pick_mode = args.pick_mode
     ctrl.pick_band = abs(float(args.pick_band))
     ctrl.track_px = max(int(args.track_px), 0)   # 0 = 关闭跟踪
     ctrl.frustum_pick_mode = args.frustum_pick
-    ctrl.m4_spin_px = max(int(args.m4_spin_px), 1)
+    ctrl.m4_spin_px_s = max(float(args.m4_spin_px_s), 1.0)
+    ctrl.m4_spin_gap = max(float(args.m4_spin_gap), 0.01)
+    ctrl.m4_spin_samples = max(int(args.m4_spin_samples), 2)
     ctrl.m4_skip_spin = args.m4_skip_spin
     ctrl.m4_wait_stop = max(float(args.m4_wait_stop), 0.0)
     ctrl.aim_offset_px = int(args.aim_offset_px)
@@ -1777,11 +1820,12 @@ def main():
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
+          "最多 %d 步  兜底=%s  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
           "找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
+             "桶口也回OK" if ctrl.bucket_fallback_ok else "桶口可回FAIL",
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,
              {"largest": "最大(最近)", "center": "靠中",

@@ -548,11 +548,12 @@ def test_bucket_center():
 
 
 def test_bucket_missing():
-    print("\n[13] M3 桶口：画面里没有桶 → 左右摆动搜索，最后还是没找到 → AIM FAIL")
+    print("\n[13] M3 桶口：找不到桶 -> 默认盲放（AIM OK），--bucket-fallback fail 才 FAIL")
     ctrl, board = _bucket_ctrl(has_bucket=False)
     ctrl.mode = "servo"
     ctrl.bucket_sweep_ms = 250
     ctrl.bucket_sweep_rounds = 1          # 一轮 = 4 下，跑得快
+    ctrl.bucket_fallback_ok = True         # 默认：不让整车停在任务点
     board.send("STOP,41,31,3,0")
     run(ctrl, board, 3.0)
 
@@ -562,7 +563,20 @@ def test_bucket_missing():
     total = sum(int(f[1]) * int(f[2]) for _t, _s, f in arms)
     check("摆完回到原位（净位移 0）", total == 0, str(total))
     aim = board.got("AIM")
-    check("最后还是 AIM FAIL", aim and aim[0][2] == ["31", "FAIL"], str(aim[:1]))
+    check("兜底：还是回 AIM OK（盲放）",
+          aim and aim[0][2] == ["31", "OK"], str(aim[:1]))
+
+    # 关掉兜底 -> 老行为：AIM FAIL
+    ctrl2, board2 = _bucket_ctrl(has_bucket=False)
+    ctrl2.mode = "servo"
+    ctrl2.bucket_sweep_ms = 250
+    ctrl2.bucket_sweep_rounds = 1
+    ctrl2.bucket_fallback_ok = False
+    board2.send("STOP,42,32,3,0")
+    run(ctrl2, board2, 3.0)
+    aim2 = board2.got("AIM")
+    check("--bucket-fallback fail 时回 AIM FAIL",
+          aim2 and aim2[0][2] == ["32", "FAIL"], str(aim2[:1]))
 
 
 def test_bucket_found_by_sweep():

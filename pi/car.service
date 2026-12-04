@@ -10,9 +10,8 @@ User=pi
 Group=pi
 WorkingDirectory=/home/pi/projects/car/pi
 
-# ① 开机先清占用相机的进程 —— 但**别杀正在看的调试工具**
-#    （webcam.py / webcam_qr.py / calib_gripper.py 这类，--skip-tools 会跳过）
-ExecStartPre=/home/pi/projects/hello/.venv/bin/python cam_kill.py --all --skip-tools
+# ① 开机先清占用相机的进程（上车版没有预览/标定脚本，不需要跳过谁）
+ExecStartPre=/home/pi/projects/hello/.venv/bin/python cam_kill.py --all
 
 # ② 等板子插上再跑：一直等到 /dev/ttyUSB0 出现（不反复重启）
 ExecStartPre=/bin/sh -c 'echo "waiting for /dev/ttyUSB0 ..."; while [ ! -e /dev/ttyUSB0 ]; do sleep 2; done; echo "board connected"'
