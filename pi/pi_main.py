@@ -164,8 +164,8 @@ class PiController:
         # 判"转盘在转"的阈值：像素/秒（不是像素/帧，帧间隔不稳定）
         # 现场视频实测：转速约 17.7°/s，圆台直径约 230px（派视角），
         # 折算线速度约 150~200 px/s —— 阈值取 80，正常情况下留足余量
-        self.m4_spin_px_s = 80.0
-        self.m4_spin_gap = 0.05       # 两次采样间隔（秒）
+        self.m4_spin_px_s = 60.0
+        self.m4_spin_gap = 0.06       # 两次采样间隔（秒）
         self.m4_spin_samples = 4      # 采样几帧
         self.m4_skip_spin = True      # 在转就跳过对中（等它停）
         # 判色阶段**不能**发 ARM（板子那一段 AimAllowed()=0，不接微调），
@@ -1661,10 +1661,10 @@ def main():
                     default="center",
                     help="画面里有多个候选时怎么挑：center=靠中+面积大（默认），"
                          "largest=只挑最大，any=谁大算谁")
-    ap.add_argument("--m4-spin-px-s", type=float, default=80.0,
-                    help="M4 判「转盘在转」的速度阈值（像素/秒，默认 80）。"
+    ap.add_argument("--m4-spin-px-s", type=float, default=60.0,
+                    help="M4 判「转盘在转」的速度阈值（像素/秒，默认 60）。"
                          "圆台漂得比这快就不对中")
-    ap.add_argument("--m4-spin-gap", type=float, default=0.05,
+    ap.add_argument("--m4-spin-gap", type=float, default=0.06,
                     help="M4 连拍采样间隔（秒，默认 0.05）")
     ap.add_argument("--m4-spin-samples", type=int, default=4,
                     help="M4 连拍几帧判断（默认 4）")
