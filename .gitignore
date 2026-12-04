@@ -37,8 +37,8 @@ calib.json
 homography_*.json
 place.json
 
-# 相机绑定（每台机器不同，别入库）
-cameras.json
+# 相机角色绑定（现场参数，备份时一并入库）
+!pi/cameras.json
 
 # 设计报告（定稿只交文件，不进仓库）
 docs/蓝网三轮视觉设计报告*.docx

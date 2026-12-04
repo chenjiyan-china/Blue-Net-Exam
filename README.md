@@ -1,359 +1,225 @@
-# 反恐排爆救援机器人 · 视觉与控制
+# 蓝网三轮车 · 视觉节点（树莓派 4B）
 
-树莓派 4B + USB 摄像头，负责**二维码识别、目标识别、坐标换算**，通过串口与控制板（机械臂/底盘）通信。
+> 比赛任务二（排爆小球识别/夹取/入桶）与任务三（救援圆台判色/对中）的视觉部分。
+> 电控（底盘/云台/夹爪/转盘）与扫码、安置区模块由队友负责，代码一并收录在本仓库。
 
 ---
 
-## 目录结构
+## 一、这是什么
+
+一台树莓派 4B + 两个 USB 相机，挂在三轮车上，通过一根 USB 转串口和 STM32 电控通信。
+视觉只回答两个问题：**「眼前这个是不是目标」** 和 **「对准了没有」**，不做任何运动规划。
 
 ```
-.
-├── README.md                 本文件
-├── requirements.txt          Python 依赖
-├── .gitignore
-├── docs/
-│   ├── protocol_cheatsheet.md   串口协议速查表（给电控看）
-│   ├── serial_protocol.md       串口协议完整规范
-│   ├── power_loss.md            断电保护与 VSCode 排障
-│   └── file_triage.md           文件分类与上车前清理计划
-├── pi/                       ★ 树莓派上运行的代码
-│   ├── pi_main.py                状态机主控
-│   ├── serial_link.py            串口协议（RSP 多点帧/去重/独立心跳）
-│   ├── camera_conf.py            相机角色解析（颜色/扫码）+ 参数写入
-│   ├── camera_lease.py           相机租约（PREP 预热 + 后台取流 + 空闲释放）
-│   ├── ball_color.py             色球识别（v2=先找球再定色 / 多帧投票）
-│   ├── vision_to_arm.py          像素→机械臂坐标（含高度补偿）
-│   ├── calibrate.py              单应矩阵标定工具
-│   ├── detect_scene_v3.py        球/圆台识别（颜色+形状，**带实时模式**）
-│   ├── vision.py                 视觉总入口（球/圆台/排爆桶一次出结果）
-│   ├── bucket.py                 排爆桶识别（黑色圆筒）
-│   ├── webcam.py                 颜色相机网页直播
-│   ├── webcam_qr.py              二维码相机网页直播
-│   ├── qr/                       二维码识别子包（详见 qr/README.md）
-│   │   ├── task.py                   A+B+C 解析
-│   │   ├── auto.py                   解码引擎：先定位→紧裁→放大→多阈值
-│   │   ├── scan.py                   扫码工具（实时/图片）
-│   │   ├── analyze.py                批量分析二维码照片
-│   │   └── bench.py                  新旧链路跑分
-│   ├── cam_devices.py            相机绑定/自检工具（一次性）
-│   ├── cam_kill.py               杀掉占用相机的进程
-│   ├── mission_test.py           流程联调（先扫码→再认球）
-│   ├── dual_test.py              双相机硬件联调（测带宽）
-│   ├── car.service               开机自启（systemd 单元）
-│   ├── install_service.sh        安装/卸载自启服务
-│   ├── selfcheck.py              环境自检（依赖/模块/配置/相机/串口）
-│   ├── cleanup_dev.py            上车前清理调试文件
-│   ├── setup_sd_protect.sh       断电保护（commit=600 等）
-│   └── vscode_reset.sh           清理残留的 VSCode Server
-├── sim/                      本地测试（不需要硬件）
-│   ├── stm32_sim.py              控制板模拟器
-│   ├── test_protocol.py          协议自测（32 项）
-│   ├── test_lease.py             相机租约自测（14 项）
-│   └── test_vision.py            坐标变换数值验证
-├── demo/
-│   ├── demo_protocol.py      串口数据包演示（给电控）
-│   ├── fake_pi.py            假树莓派（电脑上模拟 Pi，给电控测解析）
-│   ├── parse_ref.c           C 语言帧解析参考实现
-│   └── README.md             串口交付包自述（协议讲解 + 上手步骤）
-└── data/
-    ├── feat_extract2.py          特征提取（不依赖 OpenCV）
-    ├── train_eval2.py            分类规则评估
-    └── features2.csv             153 条样本特征表
+        ┌──────────────┐   串口 115200 8N1   ┌────────────────┐
+        │  STM32 电控   │ ◄─────────────────► │ 树莓派 4B       │
+        │ 底盘/云台/     │   自定义二进制+ASCII │ 视觉节点(Python)│
+        │ 夹爪/转盘      │                      └───────┬────────┘
+        └──────────────┘                              │ USB/UVC
+                                                ┌─────┴──────┐
+                                          颜色相机         扫码相机
+                                        (/dev/video2)   (/dev/video0)
+```
+
+| 项 | 值 |
+|---|---|
+| 系统 | Raspberry Pi OS trixie（Debian 13）aarch64 |
+| Python | 3.13.5，虚拟环境 `~/projects/hello/.venv`（`--system-site-packages`）|
+| 视觉库 | OpenCV 5.1.0（pip 装）、numpy 2.2.4 |
+| 相机 | 2× USB UVC，MJPG 640×480 |
+| 部署 | systemd `car.service`，开机自启，日志 `~/projects/car/logs/main.log` |
+
+---
+
+## 二、目录结构
+
+```
+car/
+├── pi/                 树莓派端（上车运行的代码，我们写的）
+├── pi_vision/          队友的视觉模块（扫码 / 安置区 / 转盘 / 循迹）
+├── sim/                10 套离线测试，265 项断言，不需要硬件
+├── docs/               协议、对中原理、掉电保护、排障文档
+├── demo/               工位演示脚本、假树莓派
+├── deploy/             部署脚本（install.sh / sync.py / 版本说明）
+├── handoff/            给电控的参考代码（arm_handler.c 等）
+└── dist/               历史交付包
 ```
 
 ---
 
-## 快速开始（树莓派）
+## 三、我们写的部分（`pi/`）
 
-```bash
-# 1. 装依赖（建议虚拟环境）
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-# 2. 看摄像头画面
-python pi/webcam.py            # 浏览器打开 http://<IP>:8080
-
-# 3. 扫二维码
-python pi/qr_scan.py           # 实时
-python pi/qr_scan.py --image qr.jpg
-
-# 4. 测串口协议（不需要硬件）
-python sim/test_protocol.py    # 应该 17 项全过
-python demo/demo_protocol.py --show
-
-# 5. 验证坐标变换
-python sim/test_vision.py
-```
-
-> 如果脚本之间互相 import 报错，在 `pi/` 目录下运行即可（同目录导入）。
+| 文件 | 作用 |
+|---|---|
+| `pi_main.py` | **主控**：串口状态机 + 视觉决策（约 1800 行）。收 STOP → 判色 → 对中 → 回 RSP/AIM |
+| `serial_link.py` | 协议编解码（ASCII `$TYPE,seq,args*CC` + 二进制 `AA55…CRC8`）、ACK 重发、帧打印 |
+| `vision.py` | 识别总入口：两路检测合并、色板校正、多候选挑选（`_pick` / `filter_want`）|
+| `ball_color.py` | 小球检测 v2：泛色掩码 → 开闭 → 轮廓 → 圆度 → 按 H 定色 |
+| `detect_scene_v3.py` | 逐色掩码检测器：分球/圆台（锥度 w20/w80）、浅蓝深蓝按 V 分 |
+| `bucket.py` | 排爆桶识别（黑色圆筒）|
+| `camera_conf.py` | 相机角色绑定（按 USB 口）、曝光/白平衡预设、画面翻转 |
+| `camera_lease.py` | 相机租约：常开流 + 启动预热，避免每次拍照 4.6 秒冷启动 |
+| `stabilizer.py` | 目标位置稳定器（去抖）|
+| `calib_arm.py` | 标定 `--ms-per-px`：转多少毫秒，目标挪 1 像素 |
+| `calib_gripper.py` | 标定 `--aim-offset-px`：相机光轴与夹爪竖直线差多少像素 |
+| `cam_devices.py` | 相机分配工具：列出设备 / 绑定角色 / 自检 |
+| `cam_kill.py` | 清掉占着相机的残留进程（`car.service` 的 `ExecStartPre` 会调用）|
+| `selfcheck.py` | 一条命令看环境缺什么（库、相机、串口、队友模块）|
+| `cleanup_dev.py` | 上车前清理调试文件；会自动保护"被自启动引用"的文件 |
+| `diag_ball.py` | 球识别诊断：连拍多帧，打印两路检测各自看到什么 |
+| `diag_blue.py` | 浅蓝/深蓝标定：打印 V 中位数，判断该把分界定在哪 |
+| `diag_spin.py` | 转盘转速标定：打印圆台漂移速度（px/s），用来定 `--m4-spin-px-s` |
+| `webcam.py` / `webcam_qr.py` | 网页实时预览（调试用，上车会删）|
+| `start_car.sh` / `install_cron.sh` / `install_service.sh` | 三种自启动方式（systemd 优先）|
+| `safe_off.sh` | 断电前 sync + 停服务，防 SD 卡损坏 |
+| `setup_sd_protect.sh` | SD 卡保护：fstab `commit=600`、关 swap |
+| `wifi_diag.sh` | 现场没网时的排查脚本 |
+| `car.service` / `99-cam-roles.rules` / `cameras.json` | systemd 单元、udev 规则、相机绑定表 |
 
 ---
 
-### 支持的分辨率（硬件上限 1280×720）
+## 四、队友的模块（`pi_vision/`）
 
-| 分辨率 | 支持 | 建议用途 |
+> 队友负责**任务一（扫码）**和**任务四（安置区）**，另外写了一套转盘标定和循迹工具。
+> 我们的 `pi_main.py` 通过 `qr.py` / `zone.py` 直接调用她的实现。
+
+### 4.1 核心链路
+
+| 文件 | 作用（她的原话 + 我补的说明）|
+|---|---|
+| `qr.py` | **二维码识别**：「先定位，裁出来放大再解，实在不行再找 A4 纸摆正」。三级解码：微信 WeChat QR → pyzbar → OpenCV，再不行用几何法（找定位角摆正）。对外提供 `Reader`（多帧投票）与 `decode()`。 |
+| `zone.py` | **安置区**：找三个环，看圈里有没有球、什么颜色。核心函数 `judge_here()`——停在某个球前面时判断"眼前这个球是不是目标色"：① 红/蓝/黑三种球都找出来 ② 形状分不够的丢掉 ③ 夹爪里夹着的（`carry_color` + 画面上方）去掉 ④ 取半径最大的（离相机最近）⑤ 颜色对才算 YES。另有 `find_rings` / `pick_row` 等找环工具。 |
+| `config.py` | 全部可调参数集中在一个文件（相机、颜色阈值、几何），改参数不用翻代码。 |
+| `camera.py` | 摄像头采集线程：按名字/口 resolve 设备，后台取帧。 |
+| `proto.py` | 与 STM32 的串口协议（V1）：CRC8、XOR 校验、二进制帧、T_QR 载荷。与我们的 `serial_link.py` 兼容同一套协议。 |
+| `link.py` | 协议 v2 版封装：编解码 + 后台收线程（她的 `main.py` 用，V1 固件场景下不启用）。 |
+| `judge.py` | M3/M4 判定：「正前方这个东西，是不是二维码指定的那个？」颜色 + 工位判断的纯函数版。 |
+| `objects.py` | 颜色分类 + 目标定位 + 单目测距（`classify_patch` / `_mask_by_color` / 白平衡）。 |
+| `turntable.py` | 转盘三点自标定：拟合相似变换，算出转盘圆心与三点角度（用于预测目标位置）。 |
+| `line.py` | 黑线循迹：暗区掩膜 + 峰值提取。 |
+| `ground.py` | `objects.py` 的补充：地面距离换算 + 黑区（坡道/终点）检测。 |
+| `node.py` | 她的 V1 协议视觉节点（扫码 + M3/M4 YES/NO），是我们 `pi_main.py` 的"早期小号版本"。 |
+| `main.py` | 她的协议 v2 主程序（STATE/DETECT/TRACK 状态机），V1 固件不用。 |
+| `run_my_part.py` | **独立小工具**：只跑"二维码 + 安置区"，不接主控、不接车也能用（现场校她自己的部分）。 |
+| `__init__.py` / `install.sh` / `requirements.txt` / `systemd/dsh-vision.service` | 包初始化、依赖安装、她的服务定义。 |
+| `models/wechat_qrcode/` | 微信二维码解码模型（`detect.caffemodel` 942 KB + `sr.caffemodel` 24 KB）——`qr.py` 优先用它，识别率最高。 |
+| `calib/colors.json`、`calib/report.*` | 她标定出来的颜色参数与报告。 |
+
+### 4.2 她的调试工具（`pi_vision/tools/`）
+
+| 文件 | 作用 |
+|---|---|
+| `selftest.py` | 不需要相机和主控的合成图自测 |
+| `demo_flow.py` | 一张二维码照片 + 一张安置区照片，走完整链路 |
+| `web_preview.py` | 带识别的实时网页预览（她自己一套，不依赖我们的 `webcam.py`）|
+| `show_steps.py` | 把识别过程拆成 12 张中间图拼成一张，看"卡在哪一步" |
+| `make_hard_qr.py` | 造"远处小码"测试图并跑分 |
+| `bench_qr_decoders.py` / `bench_qr_vs.py` | 三种解码引擎跑分对比 |
+| `calibrate_colors.py` | 现场标定颜色 |
+| `probe_cameras.py` | 检查两个相机：认到没有、能不能同时跑、多少帧 |
+| `zone_live_check.py` / `zone_snap.py` | 在实时画面上看她安置区代码认没认出小球 / 抓一帧把"看见了什么"全打出来 |
+| `make_report.py` | 生成视觉标定报告 |
+
+### 4.3 我们和她的接口
+
+```python
+# pi_main.py 里这样用她的模块（路径：~/projects/car/pi_vision）
+qr   = ctrl._qr_module()        # -> pi_vision.qr    扫码
+zone = ctrl._zone_module()      # -> pi_vision.zone  安置区
+
+# 安置区：停三次，每次问一句
+yes, info = zone.judge_here(frame, cfg, want_color, carry_color=手里拿的颜色)
+```
+
+> `carry_color` 是"夹爪里夹着的那颗救援物"的颜色 ——
+> 它会出现在画面里，撞色时要去掉它，否则会把手里那颗当成地上的目标。
+
+---
+
+## 五、协议速查
+
+| 方向 | 帧 | 含义 |
 |---|---|---|
-| **1280×720** | ✅ 30fps | **扫码**（码要像素，越高越好） |
-| 848×480 / 800×600 | ✅ 30fps | 介于两者之间 |
-| **640×480** | ✅ 30fps | **颜色识别 / 预览**（够用且快） |
-| 640×360 / 352×288 / 320×240 / 160×120 | ✅ 30fps | 调试用小图 |
+| 板 → Pi | `AA 55 20 …` | 开始扫码 |
+| Pi → 板 | `AA 55 06 …`（a,b,c,conf）| 扫码结果 |
+| 板 → Pi | `$STOP,seq,req,station,idx` | 停车提问 |
+| Pi → 板 | `$RSP,seq,req,YES\|NO` | 是不是目标色 |
+| Pi → 板 | `$ARM,seq,Y,速度,时长ms` | 转一下（对中用）|
+| 板 → Pi | `$DONE,seq,OK\|FAIL` | 动作完成 |
+| Pi → 板 | `$AIM,seq,req,OK\|FAIL` | 对准了没有 |
+| 板 → Pi | `$HELLO` / Pi → 板 `$ACK` | 开机握手（不回 ACK 车不动）|
 
-**改分辨率**（三种方式）：
+站位编号用板子的锚点：`3`=M3 排爆球（idx 1~3 球位、0 桶口）、`4`=M4 转盘（0 对中、1 判色）、`5`=M5 安置区。
 
-```bash
-# ① 命令行（推荐，临时改）
-python3 webcam.py --width 1280 --height 720
-python3 qr_scan.py --width 640 --height 480
-
-# ② 改脚本默认值
-#    webcam.py            --width/--height 默认 640x480
-#    webcam_qr.py         --width/--height 默认 1280x720
-#    ball_color.py        --width/--height 默认 640x480
-#    qr_scan.py           --width/--height 默认 1280x720
-#    dual_test.py / mission_test.py 里的 COLOR_SIZE / QR_SIZE 常量
-
-# ③ 查某台相机到底支持哪些
-python3 -c "import camera_conf as cc; print(cc.support_sizes(cc.device_for('qr')))"
-```
-
-> ⚠️ 设成不支持的分辨率时，驱动会**静默换成最接近的**。
-> 现在各脚本会打印实际值：`⚠ 扫码 不支持 1920x1080，实际输出 1280x720`。
+详见 `docs/serial_protocol.md`、`docs/protocol_cheatsheet.md`。
 
 ---
 
-## 两台相机：颜色相机 / 扫码相机
-车上装了**两台同型号 USB 相机**，各管一件事：
+## 六、怎么跑
 
-| 角色 | 用途 | 档位 |
-|---|---|---|
-| `color` | 色球识别、预览 | `webcam.py::PROFILES["color"]`（饱和度 100） |
-| `qr` | 二维码解码 | `qr_scan.py::QR_PROFILE`（对比度 62、饱和度 55） |
-
-**设备编号会随插拔顺序变**，所以不要写死 `video0`。按下面顺序找设备：
-
-1. `/dev/cam_color` `/dev/cam_qr`（udev 按 USB 口生成的稳定链接，最可靠）
-2. 仓库里的 `cameras.json`
-3. 环境变量 `CAM_COLOR` / `CAM_QR`
-4. 默认 `color=0` / `qr=1`
-
-### 第一次插上第二台相机后，做一次绑定
+### 车上
 
 ```bash
 cd ~/projects/car/pi
-python3 cam_devices.py --map        # 向导：一次只插一台，自动记下 USB 口
+~/projects/hello/.venv/bin/python pi_main.py /dev/ttyUSB0          # 手动
+sudo systemctl start car                                          # 或服务方式
+tail -f ~/projects/car/logs/main.log
 ```
 
-向导会依次让你只插颜色相机、只插扫码相机，然后**按 USB 口**写进 `cameras.json`
-（插拔顺序变了也不会认错）：
-
-```json
-{
-  "color": {"port": "1-1.1"},
-  "qr":    {"port": "1-1.3"}
-}
-```
-
-也可以手工绑：
+### 离线测试（不需要硬件）
 
 ```bash
-python3 cam_devices.py --list        # 看两台分别在哪个 USB 口
-python3 cam_devices.py --set color 0 # 颜色相机绑到第 0 台
-python3 cam_devices.py --set qr 1    # 扫码相机绑到第 1 台
-python3 cam_devices.py --check       # 确认两台都能出图
+cd ~/projects/car/sim
+for t in test_*.py; do ~/projects/hello/.venv/bin/python "$t" | tail -1; done
 ```
 
-### 两个预览可以同时开
-
-```bash
-python3 webcam.py            # 颜色相机  :8080
-python3 webcam_qr.py         # 二维码相机 :8081
-```
-
-### 任务流程：**先扫码，再认球**（不是同时）
-比赛流程是顺序的：开局扫一次二维码 → 拿到 A+B+C → 后面全靠颜色相机。
-
-## 分工（重要）
-
-| # | 任务 | 谁做 | 我的代码 |
-|---|---|---|---|
-| 1 | 二维码识别 → A/B/C 三个颜色 | **队友** | 解码调她的 `pi_vision.qr`（`--qr-path`）|
-| **2** | 小球识别 + 抓取 + 排爆桶识别 + 放球 | **我** | `pi_main` `ball_color` `bucket` |
-| **3** | 圆台识别 + 抓取 | **我** | `pi_main` `detect_scene_v3` `vision` |
-| 4 | 安置区三个黑环 + 清场 + 放圆台 | **队友** | 不含，见 `handoff/` |
-
-**接口**：扫码由我的 `pi_main` 打开扫码相机取帧，**解码调她 `pi_vision.qr.Reader`**
-（默认从 `~/projects/qr_zone` 找，可用 `--qr-path` 指定）。
-扫到三位码后我自己转成颜色，再回板子 `T_QR`。
-
-> 我原来那份 `pi/qr/` 已删除（任务 1 全归她）。
-
-我给队友的交接说明在 [`handoff/README.md`](handoff/README.md)。
-
-**二维码三个颜色的含义**：
-
-| 位 | 含义 | 用在哪 |
+| 测试 | 项数 | 覆盖 |
 |---|---|---|
-| **A** | 排爆物 = **小球**的颜色 | 任务 2：抓哪个球 |
-| **B** | 救援目标 = **圆台**的颜色 | 任务 3：抓哪个圆台 |
-| **C** | 安置区 = **环里那颗小球的颜色** | 任务 4 用 |
-
-```
-任务2（我）
-① 读 task.json → A（小球颜色）
-② 到球区：三个球在**管子上** → RSP 回坐标
-③ 抓 A 色小球 → 臂收回，车不动
-④ 转到对面 → 把球放进**排爆桶**（place.json 常量）
-
-任务3（我，到抓取为止）
-① 读 task.json → B（圆台颜色）
-② 到转盘：三个圆台 120° → RSP 回坐标
-③ 板子抓 B 色圆台 ← 我的活到此结束
-
-任务4（队友）
-④ 开到安置区 → 认三个黑环 → 找 C 对应的环
-   → CLEAR 把环里小球拱出去 → PLACE 把圆台放进去
-```
-
-一条命令就能跑完 ①→②（不用板子）：
-
-```bash
-python3 mission_test.py               # 完整流程（扫码 + 认球）
-python3 mission_test.py --qr-only     # 只扫码
-```
-
-上真车时（**任务 2/3 一条命令**）：
-
-```bash
-python3 pi_main.py /dev/serial0 --lease
-```
-
-V1 协议（电控 2026-11-27 版）：
-
-- **扫码**：板子发二进制 `T_STATE(S_SCAN)` → Pi 扫一次码 → 回 `T_QR(a,b,c,conf)`
-- **识别**：板子发 `$STOP,seq,请求号,任务点,球位` → Pi 回 `$RSP,seq,请求号,YES|NO`
-- **不需要坐标、不需要标定**（板子自己走位、自己放）
-
-```
-任务点 3（小球）：车停在每个球位前 → Pi 判"眼前这颗是不是 A 色" → YES 就抓
-任务点 4（圆台）：停在转盘前 → Pi 判"最近那个是不是 B 色" → NO 就待机等下一个
-```
-
-`--scan-qr` 就是流程的 ①：扫一次、发 TASK、把 `A/B/C` 自动设成色板、
-并把 `C` 记成安置区颜色；扫完立刻释放扫码相机。
-
-同一时刻只有一台相机开着 —— 这也是车上的真实状态，省带宽也省 CPU。
-
-> `dual_test.py` 是**硬件联调**（两台同时开，测带宽/帧率），不是比赛流程，
-> 只在怀疑两台抢 USB 时用。
-
-各脚本按角色自动取设备：
-
-```bash
-python3 ball_color.py        # 自动用 color
-python3 qr_scan.py           # 自动用 qr
-```
-
-### 小球只有红 / 绿 / 蓝
-
-`ball_color.py` 的色表就三个：`red` / `green` / `blue`。
-深蓝、浅蓝、黄、黑属于**圆台**，在 `detect_scene_v3.py` 里。
-
-> 现场光偏暖，**红球实测 H=24~26**（看着发橙）。所以红的区间放宽到 `0~35`，
-> 兜底路径给出的 lightblue/darkblue 也会被强制并回 blue —— 小球这边永远只有三种颜色。
-
-### 实时识别（三个工具，都能看网页）
-
-```bash
-# 圆台（只认圆台，球和桶都不管），默认 8093
-python3 detect_scene_v3.py --live --serve --colors D,L,Y
-
-# 小球，默认 8093（复用 ball_color 的预览服务）
-python3 ball_color.py --serve
-
-# 排爆桶，默认 8094
-python3 bucket.py --live --serve
-
-# 只跑几秒存一张图
-python3 detect_scene_v3.py --live --duration 5 --save fr.jpg
-python3 bucket.py         --live --duration 5 --save bucket.jpg
-```
-
-**`--colors` 很重要**：现场光线偏暖时"黄"会落到 H≈5（红的范围里），
-给出本局颜色集合（如 `D,L,Y` 或 `R,D,K`）后，程序会把红+黄合成一个"暖色"掩膜，
-既框得全又不会把黄认成红。`pi_main` 用同样的机制：`--palette D,L,Y`。
-
-**黑色怎么认**：黑色物体实测是 `S=255, V=6` —— 又暗又"色彩饱和"，
-所以黑只按亮度判（`V ≤ 60`），不限制饱和度。
-
-**浅蓝/深蓝怎么分**：两者的 V 会随自动曝光大幅漂移（同一个深蓝实测 90~158），
-所以有 `--colors` 时按色板定：本局只有深蓝就全算深蓝，两种都有才按亮度分。
-
-**挡掉夹爪**：画面最下面 10%（`IGNORE_BOTTOM_FRAC`）默认不参与识别，
-机械臂夹爪的手指就压在那条线上。
-
-> ⚠️ **画面上下翻转**：相机倒装，`camera_conf.FLIP = "v"` 已默认打开，
-> 所有工具和运行时都会自动翻转。换成正装就把 `FLIP` 改成 `"none"`，
-> 或临时加 `--flip none`。也可以在 `cameras.json` 里写 `{"flip": "v"}`。
-
-### 框为什么会闪？怎么稳住
-
-实时画面里框闪/抖的根因是**自动曝光**：目标亮度卡在阈值附近，这一帧进来、下一帧掉出去。
-
-三层处理：
-
-| 层 | 做法 |
-|---|---|
-| 实时工具 | `stabilizer.py`：连续 2 帧才显示、丢 5 帧内保持、位置做 EMA 平滑 |
-| 关掉稳定器 | `--no-smooth`（想看原始检测时用） |
-| 运行时（`pi_main`） | 每次 `STOP` 连拍 **3 帧**，取"命中目标色最多"的那帧再回 RSP |
-
-> 黑色目标最容易闪（亮度和阴影都贴阈值），实测连拍 3 帧后"整颗丢"的概率大幅下降。
-
-### 想更稳：用 udev 固定名字
-
-`pi/99-cam-roles.rules` 里有模板，把两台相机的 USB 口填进去，装到 `/etc/udev/rules.d/`，
-以后插拔都不会认错。
+| `test_protocol.py` | 66 | 帧编解码、校验、ACK 重发、粘包 |
+| `test_interop.py` | 56 | 与板子的完整对话（M3/M4/M5 各分支）|
+| `test_demo_compat.py` | 43 | 演示脚本与主控一致性 |
+| `test_servo.py` | 29 | 对中：方向、限幅、收敛、偏移 |
+| `test_lease.py` | 14 | 相机租约与直连回退 |
+| `test_stabilizer.py` | 11 | 目标稳定器 |
+| `test_judge_settle.py` | 5 | M4 判色保护时间 |
+| `test_pick.py` | 19 | 多候选挑选、判色=对中同一颗 |
+| `test_m4_spin.py` | 10 | 转盘在转时不对中 |
+| `test_grab_on.py` | 12 | 第几次识别成功才夹 |
+| **合计** | **265** | |
 
 ---
 
-## 串口协议 v1.2 摘要
+## 七、关键设计（踩过坑才有）
 
-```
-$TYPE,seq,arg1,arg2,*CC\r\n      CC = '$' 与 '*' 之间所有字符的 XOR
-```
-
-| 方向 | 消息 |
+| 设计 | 为什么 |
 |---|---|
-| Pi → 板 | `TASK`（扫码结果）、`TGT`、`RSP`（多点结果）、`GRAB`、`PASS`、`PLACE`、`HALT`、`RESUME`、`ALIGN` |
-| 板 → Pi | `STOP`、`ARRIVED`、`PREP`（预热相机）、`HALTED`、`DONE`、`ACK`、`NAK` |
-
-- 115200 8N1，3.3V TTL，**必须共地**
-- 走 USB 转串口（`/dev/ttyUSB0` 或 `/dev/ttyACM0`）
-- ACK 超时 200ms，重传 3 次；心跳 500ms，1.5s 判死
-
-详见 [docs/protocol_cheatsheet.md](docs/protocol_cheatsheet.md)。
+| 球**不看形状** | 同一颗球锥度实测 0.94~3.50 乱跳，按形状过滤会丢球 |
+| 圆台**看锥度 + 面积最大** | 转盘在转，远端圆台会从画面中心飘过，按位置挑必被骗 |
+| 判色与对中**必须同一颗** | 否则"判的是中间那颗，夹的是边上的" |
+| 相机与夹爪不共线 → `--aim-offset-px` | 对"画面正中"没用，现场标定 −38 px |
+| 对中容差 20 px | 50 px 时夹爪会顶到球 |
+| 转盘**在转就不对中** | 追移动靶永远追不上，还会追到旁边那颗 |
+| 判色 1 帧 + 0.15 s 保护 | 转盘只停 5 秒，省下的都是板子能夹的时间 |
+| 三条兜底都回"继续" | 对中失败/桶口找不到/安置区认不出，都不让整车停在任务点 |
 
 ---
 
-## 视觉方案要点
+## 八、文档索引
 
-| 项目 | 参数 |
+| 文档 | 内容 |
 |---|---|
-| 相机安装 | 车体前部固定，高 25~28cm，俯角 30° |
-| 二维码 | 80mm，停车距离 35~40cm，约 130px 宽 |
-| 目标高度 | 排爆球 34.4mm / 转盘目标 110mm / 安置区 0mm |
-| 坐标补偿 | `x = Cx + (x0-Cx)·(H-h)/H` |
-
-高度补偿不可省略：不补偿时，10cm 高的目标在 30cm 处会偏 48mm，转盘目标会偏 259mm。
+| `docs/serial_protocol.md` | 协议全文（帧格式、校验、时序）|
+| `docs/protocol_cheatsheet.md` | 一页速查 |
+| `docs/visual_servo.md` | 视觉对中原理、参数推导、现场标定 |
+| `docs/power_loss.md` | 掉电保护与 SD 卡只读方案 |
+| `docs/file_triage.md` | 哪些文件上车要留、哪些可删 |
+| `docs/todo_fault_tolerance.md` | 流程容错（已落地）|
+| `docs/stm32_todo.md` | 电控侧待改清单 |
+| `docs/new_card_no_network.md` | 新卡没网时的部署流程 |
 
 ---
 
-## 状态
+## 九、致谢
 
-- ✅ 串口协议 v1.1 + 双向 ACK/重传/心跳（自测通过）
-- ✅ 扫码工具 + A+B+C 解析
-- ✅ 球/圆台识别（实测 97.6% / 88.9%，加合理性闸门后 100%）
-- ✅ 坐标变换 + 高度补偿（数值验证 0 误差）
-- ⏳ 机械臂基座原点确定后做正式标定
-- ⏳ 实车联调
+`pi_vision/` 下全部代码、模型与工具由队友（扫码 + 安置区负责人）编写，
+本仓库只是把它与主控一起备份、并补充了接口说明。

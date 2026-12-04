@@ -1,0 +1,20 @@
+{
+  "_note": "初始值是按 CMYK 参考色折算的，只能保证'能跑起来'。第一次上车必须用 tools/calibrate_colors.py 现场重采，覆盖本文件。",
+  "_format": "a/b 是 OpenCV Lab(8bit) 的色度，L 是亮度（仅用于粗筛，不参与判色）",
+  "_version": "2026-11-13 placeholder",
+
+  "red":       {"L": 129, "L_tol": 60, "a": 201, "b": 180, "radius": 26},
+  "yellow":    {"L": 220, "L_tol": 60, "a": 128, "b": 215, "radius": 26},
+  "green":     {"L": 152, "L_tol": 60, "a": 73,  "b": 162, "radius": 26},
+  "lightblue": {"L": 206, "L_tol": 55, "a": 110, "b": 106, "radius": 20},
+  "darkblue":  {"L": 75,  "L_tol": 55, "a": 149, "b": 78,  "radius": 20},
+  "black":     {"L": 24,  "L_tol": 30, "a": 128, "b": 128, "radius": 14},
+
+  "blue":      {"L": 171, "L_tol": 60, "a": 114, "b": 85,  "radius": 24},
+  "magenta":   {"L": 127, "L_tol": 60, "a": 207, "b": 125, "radius": 26},
+
+  "_map": {
+    "bomb_id":   {"1": "blue", "2": "green", "3": "red"},
+    "rescue_id": {"1": "red", "2": "yellow", "3": "green", "4": "lightblue", "5": "darkblue", "6": "black"}
+  }
+}

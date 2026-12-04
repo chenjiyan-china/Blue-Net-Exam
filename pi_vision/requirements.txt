@@ -1,0 +1,9 @@
+# 树莓派视觉依赖（重刷系统后先跑这个）
+#   pip install -r requirements.txt
+#
+# 注意：装的是 headless 版，没有 imshow，预览都走网页（webcam.py / web_preview.py）
+opencv-python-headless
+numpy
+pyzbar          # 二维码第二档引擎，需要 sudo apt install libzbar0
+pillow
+pyserial        # 和 STM32 串口

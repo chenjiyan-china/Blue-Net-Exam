@@ -1,0 +1,75 @@
+<!doctype html><html><head><meta charset="utf-8">
+<title>视觉标定报告</title><style>
+body{font-family:"Microsoft YaHei",system-ui,sans-serif;max-width:900px;margin:32px auto;
+     color:#1c2430;line-height:1.65;padding:0 20px}
+h1{border-bottom:3px solid #1f3864;padding-bottom:8px;color:#1f3864}
+h2{color:#1f3864;margin-top:28px;border-left:5px solid #1f3864;padding-left:10px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+th,td{border:1px solid #c9d2de;padding:7px 10px;text-align:left}
+th{background:#e8eef7;font-weight:600}
+code{background:#f2f5f9;padding:1px 5px;border-radius:3px;font-size:13px}
+.ok{color:#1a7f37;font-weight:600}.warn{color:#b26a00;font-weight:600}
+.bad{color:#c62828;font-weight:600}
+.foot{margin-top:36px;color:#7a8797;font-size:12px}
+</style></head><body>
+<h1>视觉标定报告</h1>
+<p>生成时间：2026-11-13 01:15:15　主机：黑芝麻汤圆　Python 3.12.14　OpenCV 5.0.0</p>
+
+<h2>1. 系统状态</h2>
+<table>
+<tr><th>项</th><th>值</th><th>说明</th></tr>
+<tr><td>欠压标志</td><td class="warn">非树莓派</td><td>必须是 0x0</td></tr>
+<tr><td>CPU 温度</td><td>-</td><td>建议 &lt; 75°C</td></tr>
+</table>
+
+<h2>2. 相机内参</h2>
+<p class='warn'>尚未标定内参（可选，先用默认值）</p>
+
+<h2>3. 光学安装参数</h2>
+<table>
+<tr><th>参数</th><th>值</th></tr>
+<tr><td>离地高度 h</td><td>240.0 mm</td></tr>
+<tr><td>俯角 α</td><td>38.0°</td></tr>
+<tr><td>横向偏置</td><td>40.0 mm</td></tr>
+<tr><td>像素当量（640 宽）</td><td>250.0 px 焦距</td></tr>
+</table>
+
+<h2>4. 颜色标定</h2>
+<table><tr><th>颜色</th><th>L</th><th>a</th><th>b</th><th>半径</th></tr><tr><td>red</td><td>129</td><td>201</td><td>180</td><td>26</td></tr><tr><td>yellow</td><td>220</td><td>128</td><td>215</td><td>26</td></tr><tr><td>green</td><td>152</td><td>73</td><td>162</td><td>26</td></tr><tr><td>lightblue</td><td>206</td><td>110</td><td>106</td><td>20</td></tr><tr><td>darkblue</td><td>75</td><td>149</td><td>78</td><td>20</td></tr><tr><td>black</td><td>24</td><td>128</td><td>128</td><td>14</td></tr><tr><td>blue</td><td>171</td><td>114</td><td>85</td><td>24</td></tr><tr><td>magenta</td><td>127</td><td>207</td><td>125</td><td>26</td></tr></table>
+<p>判定规则：Lab 的 (a,b) 平面最近质心；距离超过半径→拒识。L 仅做 ±L_tol 粗筛。</p>
+
+<h2>5. 关键阈值</h2>
+<table>
+<tr><th>参数</th><th>值</th></tr>
+<tr><td>最小面积 / 最大面积</td><td>300 / 60000 px²</td></tr>
+<tr><td>最小填充率</td><td>0.45</td></tr>
+<tr><td>置信度下限</td><td>60</td></tr>
+<tr><td>底色半径</td><td>24.0</td></tr>
+<tr><td>二维码票数</td><td>3 / 5 帧</td></tr>
+<tr><td>循迹 ROI / 阈值</td><td>0.45 / V&lt;90</td></tr>
+</table>
+
+<h2>6. 自测</h2>
+<p>在本机运行 <code>python3 -m pi_vision.main --selftest</code>，把结果填在这里。</p>
+<table><tr><th>项目</th><th>结果</th></tr>
+<tr><td>循迹（3 个偏移）</td><td>—</td></tr>
+<tr><td>颜色 + 测距</td><td>—</td></tr>
+<tr><td>协议帧</td><td>—</td></tr>
+<tr><td>二维码</td><td>—</td></tr>
+<tr><td>地面距离</td><td>—</td></tr>
+<tr><td>转盘三点自标定</td><td>—</td></tr>
+</table>
+
+<h2>7. 现场验收记录</h2>
+<table>
+<tr><th>检查项</th><th>标准</th><th>实测</th><th>结论</th></tr>
+<tr><td>相机锁死</td><td>俯角刻度拍照留证</td><td></td><td></td></tr>
+<tr><td>冷启动到 READY</td><td>≤15s</td><td></td><td></td></tr>
+<tr><td>停稳到 DETECT</td><td>≤500ms</td><td></td><td></td></tr>
+<tr><td>dx/dy 与卷尺误差</td><td>≤10mm</td><td></td><td></td></tr>
+<tr><td>颜色误判</td><td>0 / 20 次</td><td></td><td></td></tr>
+<tr><td>二维码成功率</td><td>≥95%</td><td></td><td></td></tr>
+</table>
+
+<p class="foot">本报告由 pi_vision/tools/make_report.py 自动生成，参数取自 config.py 与 calib/*.json。</p>
+</body></html>

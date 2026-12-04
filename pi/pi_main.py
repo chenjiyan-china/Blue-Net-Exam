@@ -1702,10 +1702,10 @@ def main():
     ap.add_argument("--m4-no-skip-spin", dest="m4_skip_spin",
                     action="store_false", default=True,
                     help="转盘在转时也照样对中（老行为，会追到旁边那个）")
-    ap.add_argument("--m4-grab-on", type=int, default=1,
+    ap.add_argument("--m4-grab-on", type=int, default=2,
                     help="M4 第几次识别成功才夹（默认 1=第一次就夹；"
                          "2=跳过第一轮，等目标转走后再夹）")
-    ap.add_argument("--m4-skip-silence", type=float, default=0.0,
+    ap.add_argument("--m4-skip-silence", type=float, default=10.0,
                     help="跳过第一轮之后，静默多少秒（期间一律回 NO，默认 0）")
     ap.add_argument("--m4-wait-stop", type=float, default=1.5,
                     help="M4 发现转盘在转时，最多等它停多久（秒，默认 1.5）；"

@@ -1,0 +1,17 @@
+[Unit]
+Description=DSH 三轮考核 视觉节点
+After=multi-user.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m pi_vision.main --port /dev/serial0
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/pi/pi_vision/logs/service.log
+StandardError=append:/home/pi/pi_vision/logs/service.log
+
+[Install]
+WantedBy=multi-user.target
