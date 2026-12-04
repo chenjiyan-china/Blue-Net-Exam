@@ -138,6 +138,19 @@ def main():
                 fr("red", 600, cy=40, area=25000)]])
     check("NO", judge(c) is False, str(c._sent[:1]))
 
+
+    print("\n[11] 开了面积闸（judge_min_area=40000）：面积不够 -> NO")
+    c = build([[fr("red", 300, cy=350, area=25000)]] * 3, judge_min_area=40000)
+    check("NO（面积不够）", judge(c) is False, str(c._sent[:1]))
+
+    print("\n[12] 开了面积闸：面积够 -> YES")
+    c = build([[fr("red", 300, cy=350, area=45000)]] * 3, judge_min_area=40000)
+    check("YES", judge(c) is True, str(c._sent[:1]))
+
+    print("\n[13] 面积闸默认关闭（0）：25000 也能过")
+    c = build([[fr("red", 300, cy=350, area=25000)]] * 3)
+    check("YES", judge(c) is True, str(c._sent[:1]))
+
     print("\n" + "=" * 62)
     print(" 结果: %d 通过, %d 失败" % (PASS, FAIL))
     print("=" * 62)

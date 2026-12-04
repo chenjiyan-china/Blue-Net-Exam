@@ -233,6 +233,12 @@ class PiController:
         # 判色时只看"夹爪竖直线 ±judge_band×半宽"内的圆台；
         # 画面边缘的圆台**不参与判定**（现场：边缘那颗一出现就被判 YES）
         self.judge_band = 0.55
+        # 判色还要求"够近"：
+        #   面积 >= judge_min_area（默认 40000，太小=还在边缘/太远）
+        #   纵向位置 >= judge_min_cy × 画面高（俯视时近的在下半部）
+        # 两个都给 0 就关掉
+        self.judge_min_area = 0        # 0 = 不按面积卡（现场按需设，如 40000）
+        self.judge_min_cy = 0.50
         # 判色时认定的那颗（cx, cy, 时间）；对中时优先找它，
         # 免得"判的是中间这颗、对的却是边上那颗"
         self._last_pick = None
@@ -718,7 +724,7 @@ class PiController:
 
         return max(cand, key=score)
 
-    def _nearest_frustum(self, frame, band=None):
+    def _nearest_frustum(self, frame, band=None, min_area=0, min_cy=0.0):
         """画面里"眼前那个"圆台，不判颜色
 
         band = None  -> 全画面挑（对中用）：按 frustum_pick_mode（默认 lowest）
@@ -743,6 +749,26 @@ class PiController:
                          % (len(items), lim))
                 return None
             items = inside
+
+        if min_area or min_cy:
+            h = frame.shape[0] if hasattr(frame, "shape") else 480
+            cy_min = float(min_cy) * h
+            near = []
+            for it in items:
+                if min_area and it["area"] < min_area:
+                    continue
+                if cy_min and it["cy"] < cy_min:
+                    continue
+                near.append(it)
+            if not near:
+                self.log("（%d 个圆台都太远：面积 %s，y %s —— 要求面积>=%d、"
+                         "y>=%.0f）"
+                         % (len(items),
+                            "/".join(str(x["area"]) for x in items),
+                            "/".join(str(x["cy"]) for x in items),
+                            min_area, cy_min))
+                return None
+            items = near
         return self._pick(items, width,
                           mode=getattr(self, "frustum_pick_mode", "lowest"))
 
@@ -965,14 +991,18 @@ class PiController:
         picks = []
         for i in range(frames):
             frame = self._grab()
-            it = (self._nearest_frustum(frame, band=self.judge_band)
+            it = (self._nearest_frustum(frame, band=self.judge_band,
+                                        min_area=self.judge_min_area,
+                                        min_cy=self.judge_min_cy)
                   if frame is not None else None)
             if it is None:
                 self.log("  帧 %d：没看到圆台" % (i + 1))
                 picks.append(None)
                 continue
-            self.log("  帧 %d：%s (%d,%d) 面积 %d"
-                     % (i + 1, it["color"], it["cx"], it["cy"], it["area"]))
+            self.log("  帧 %d：%s (%d,%d) 面积 %d%s"
+                     % (i + 1, it["color"], it["cx"], it["cy"], it["area"],
+                        "" if it["area"] >= self.judge_min_area
+                        else "  ⚠面积偏小"))
             picks.append(it)
 
         seen = [p for p in picks if p is not None]
@@ -1848,6 +1878,12 @@ def main():
                     help="M4 判色连看几帧（默认 3；每帧都必须是目标色才算数）")
     ap.add_argument("--judge-votes", type=int, default=0,
                     help="需要几帧是目标色（默认 0 = 全部帧都要）")
+    ap.add_argument("--judge-min-area", type=int, default=0,
+                    help="判色要求圆台面积 >= 这个值（默认 0=不限制；现场可用 40000）。"
+                         "太小说明还在边缘 / 太远")
+    ap.add_argument("--judge-min-cy", type=float, default=0.50,
+                    help="判色要求圆台纵向位置 >= 画面高×这个比例"
+                         "（默认 0.50 = 只认画面下半部；0=不限制）")
     ap.add_argument("--judge-band", type=float, default=0.55,
                     help="判色时只看夹爪竖直线 ±这个比例（相对半宽）内的圆台，"
                          "画面边缘的不参与（默认 0.55）")
@@ -1947,6 +1983,8 @@ def main():
     ctrl.judge_votes = max(int(args.judge_votes), 0)
     ctrl.judge_same_px = max(int(args.judge_same_px), 1)
     ctrl.judge_band = abs(float(args.judge_band))
+    ctrl.judge_min_area = max(int(args.judge_min_area), 0)
+    ctrl.judge_min_cy = max(float(args.judge_min_cy), 0.0)
     ctrl.judge_move_px = args.judge_move_px
     try:
         import detect_scene_v3 as _v3
@@ -1973,7 +2011,8 @@ def main():
              {"largest": "最大", "lowest": "最下(最近)", "center": "靠中",
               "any": "任意"}[args.frustum_pick]
              if args.frustum_pick != "lowest"
-             else "最下(最近)/边缘%.0f%%忽略" % (ctrl.judge_band * 100),
+             else ("最下/边缘%.0f%%忽略/面积>=%d"
+                   % (ctrl.judge_band * 100, ctrl.judge_min_area)),
              ("%dpx" % args.track_px) if args.track_px > 0 else "关",
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
              args.search_steps, args.search_step_ms,
