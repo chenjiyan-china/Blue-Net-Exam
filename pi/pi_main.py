@@ -146,7 +146,9 @@ class PiController:
         # 保护时间只用来排除"已经转起来了"，不是用来"等它稳"——
         # 转盘总共只停 5 秒，保护时间越长，板子能夹的时间越少
         self.judge_settle = 0.15       # 秒（0 = 不保护）
-        self.judge_frames = 1          # 判色看几帧（1 = 最快）
+        self.judge_frames = 3          # 判色看几帧（多帧一致才算数）
+        self.judge_votes = 0           # 需要几帧是目标色（0 = 全部）
+        self.judge_same_px = 60        # 这几帧里"目标色"的位置最多差多少像素
         self.judge_move_px = 60        # 这段时间里目标挪超过这么多像素就认为要转了
         # 桶口找不到时左右摆动搜索（0 = 不搜，直接回 FAIL）
         self.votes_needed = 1         # 判色需要几帧命中（1=有一帧就算）
@@ -688,6 +690,10 @@ class PiController:
         if mode == "any":
             return max(items, key=lambda t: t["area"])
 
+        # lowest：挑画面里最靠下的（相机俯视转盘时，越近的越靠下）
+        if mode == "lowest":
+            return max(items, key=lambda t: (t["cy"], t["area"]))
+
         # largest：**不看位置**，直接挑面积最大的（M4 转盘用）
         # 转盘在转，远端圆台会从画面中间飘过，按位置挑必被骗
         if mode == "largest":
@@ -853,9 +859,10 @@ class PiController:
         # 它此时也不接受 AIM（ReadAimResult 同样被挡）。
         # 换句话说：转盘停了以后板子自己去夹，我们只负责"颜色对不对"。
         _t0 = time.time()
-        matched = self._match("frustum", want, 4, frames=self.judge_frames)
-        self.log("M4 判色耗时 %d ms（转盘总共停约 5 秒）"
-                 % int((time.time() - _t0) * 1000))
+        matched, why = self._judge_frustum_stable(want)
+        self.log("M4 判色：%s -> %s（耗时 %d ms，转盘总共停约 5 秒）"
+                 % (why, "YES" if matched else "NO",
+                    int((time.time() - _t0) * 1000)))
 
         # 保护时间：颜色刚对上的那一瞬，转盘可能马上又要转了。
         # 等一下再看一眼：目标还在、颜色没变、位置没大挪 -> 才说 YES。
@@ -922,6 +929,53 @@ class PiController:
         self.m4_success_count = 0        # 夹过了，下一轮重新数
         self.m4_skip_until = 0.0
         self.state = "WAIT_DONE"
+
+    def _judge_frustum_stable(self, want):
+        """判色：连看几帧，**每帧都得是目标色、而且是同一颗**才算数
+
+        现场踩过的坑：转盘把红色圆台转到后面时，某一帧它在画面里偏大/偏中，
+        单帧判色就回了 YES，结果夹的是眼前那颗（不是红的）。
+        所以这里要求：
+            ① N 帧里至少 votes 帧能认到圆台
+            ② 这些帧的圆台颜色都是目标色
+            ③ 位置差别不超过 judge_same_px（否则是"换了颗"）
+
+        返回 (是否通过, 说明)
+        """
+        frames = max(int(self.judge_frames), 1)
+        votes = int(self.judge_votes) if int(self.judge_votes) > 0 else frames
+        picks = []
+        for i in range(frames):
+            frame = self._grab()
+            it = self._nearest_frustum(frame) if frame is not None else None
+            if it is None:
+                self.log("  帧 %d：没看到圆台" % (i + 1))
+                picks.append(None)
+                continue
+            self.log("  帧 %d：%s (%d,%d) 面积 %d"
+                     % (i + 1, it["color"], it["cx"], it["cy"], it["area"]))
+            picks.append(it)
+
+        seen = [p for p in picks if p is not None]
+        if len(seen) < votes:
+            return False, "只认出 %d/%d 帧" % (len(seen), frames)
+
+        good = [p for p in seen if p["color"] == want]
+        if len(good) < votes:
+            colors = {}
+            for p in seen:
+                colors[p["color"]] = colors.get(p["color"], 0) + 1
+            return False, ("只有 %d/%d 帧是 %s（其余 %s）"
+                           % (len(good), frames, want,
+                              ", ".join("%s×%d" % kv for kv in colors.items()
+                                        if kv[0] != want) or "无"))
+
+        xs = [p["cx"] for p in good]
+        if len(xs) > 1 and (max(xs) - min(xs)) > self.judge_same_px:
+            return False, ("目标色位置跳了 %d px（%d~%d），可能换了颗"
+                           % (max(xs) - min(xs), min(xs), max(xs)))
+        return True, "连续 %d 帧一致（x 差 %d px）" % (
+            len(good), (max(xs) - min(xs)) if len(xs) > 1 else 0)
 
     def _finder_frustum(self, frame):
         """给对中循环用：返回最近圆台的中心"""
@@ -1728,7 +1782,8 @@ def main():
     ap.add_argument("--m4-wait-stop", type=float, default=1.5,
                     help="M4 发现转盘在转时，最多等它停多久（秒，默认 1.5）；"
                          "等不到就不追，直接回 AIM OK")
-    ap.add_argument("--frustum-pick", choices=["largest", "center", "any"],
+    ap.add_argument("--frustum-pick",
+                    choices=["largest", "lowest", "center", "any"],
                     default="largest",
                     help="M4 圆台的挑法：largest=挑面积最大（最近，默认），"
                          "center=靠中（转盘转时容易被远端圆台骗）")
@@ -1770,8 +1825,13 @@ def main():
                          "fail=回 AIM FAIL（板子会停住）")
     ap.add_argument("--aim-fallback", choices=["fail", "ok"], default="ok",
                     help="对中没收敛时回 OK（默认，让板子夹一下）还是 FAIL（板子停任务）")
-    ap.add_argument("--judge-frames", type=int, default=1,
-                    help="M4 判色看几帧（默认 1，最快；想稳一点给 2~3）")
+    ap.add_argument("--judge-frames", type=int, default=3,
+                    help="M4 判色连看几帧（默认 3；每帧都必须是目标色才算数）")
+    ap.add_argument("--judge-votes", type=int, default=0,
+                    help="需要几帧是目标色（默认 0 = 全部帧都要）")
+    ap.add_argument("--judge-same-px", type=int, default=60,
+                    help="这几帧里目标色位置最多差多少像素（默认 60，"
+                         "超过就认为换了颗 -> NO）")
     ap.add_argument("--judge-settle", type=float, default=0.15,
                     help="M4 判色保护时间（秒）：颜色对上后再观察这么久才回 YES，"
                          "0=不保护")
@@ -1862,6 +1922,8 @@ def main():
     ctrl.aim_offset_px = int(args.aim_offset_px)
     ctrl.judge_settle = max(float(args.judge_settle), 0.0)
     ctrl.judge_frames = max(int(args.judge_frames), 1)
+    ctrl.judge_votes = max(int(args.judge_votes), 0)
+    ctrl.judge_same_px = max(int(args.judge_same_px), 1)
     ctrl.judge_move_px = args.judge_move_px
     try:
         import detect_scene_v3 as _v3
@@ -1885,7 +1947,7 @@ def main():
              "桶口也回OK" if ctrl.bucket_fallback_ok else "桶口可回FAIL",
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,
-             {"largest": "最大(最近)", "center": "靠中",
+             {"largest": "最大", "lowest": "最下(最近)", "center": "靠中",
               "any": "任意"}[args.frustum_pick],
              ("%dpx" % args.track_px) if args.track_px > 0 else "关",
              {"left": "往左", "right": "往右", "both": "左右"}[args.search_dir],
