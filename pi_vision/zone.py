@@ -286,6 +286,50 @@ def _shape_score(contour, r):
     return float(min(fill, 1.0) * circ ** 0.5 * aspect_score)
 
 
+def _interior_mean(frame, cx, cy, r, frac=0.35):
+    """取圆心周围一小块的平均 Lab（只算圆内的像素）。
+
+    frac=0.35 是相对于外接圆半径的比例：太小会被噪声带偏，
+    太大又会吃到边缘（环的内壁）。
+    """
+    h, w = frame.shape[:2]
+    rr = max(int(round(r * frac)), 2)
+    x0, x1 = max(int(cx) - rr, 0), min(int(cx) + rr + 1, w)
+    y0, y1 = max(int(cy) - rr, 0), min(int(cy) + rr + 1, h)
+    if x1 <= x0 or y1 <= y0:
+        return None
+
+    lab = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2Lab)
+    hh, ww = lab.shape[:2]
+    yy, xx = np.ogrid[:hh, :ww]
+    mask = (xx - (cx - x0)) ** 2 + (yy - (cy - y0)) ** 2 <= rr * rr
+    if not mask.any():
+        return None
+    L = float(lab[:, :, 0][mask].mean())
+    a = float(lab[:, :, 1][mask].mean()) - 128
+    b = float(lab[:, :, 2][mask].mean()) - 128
+    return L, a, b
+
+
+def _interior_is(frame, color, cx, cy, r):
+    """圆心那块像不像这个颜色。用来把"环"和"实心球"分开。"""
+    m = _interior_mean(frame, cx, cy, r)
+    if m is None:
+        return True                      # 取不到就不拦，交给别的条件
+    L, a, b = m
+    chroma = (a * a + b * b) ** 0.5
+
+    if color == "black":
+        # 黑球中心必须是暗的、且没有颜色；
+        # 套在蓝球外面的黑环，中心是蓝色的 —— 一测就露馅
+        return L < 55 and chroma < 35
+    if color == "red":
+        return a > 10 and b > 5
+    if color == "blue":
+        return b < -10 and a > 0
+    return True
+
+
 def _ball_candidates(frame, color, cfg, exclude_rect=None, min_shape=0.0):
     """把画面里所有像"这个颜色的球"的块都找出来。
 
@@ -347,6 +391,11 @@ def _ball_candidates(frame, color, cfg, exclude_rect=None, min_shape=0.0):
         shape = _shape_score(c, r)
         if shape < min_shape:
             continue
+
+        # 中心那块是不是这个颜色 —— 黑环的中心是蓝球，会被这一条挡掉
+        if not _interior_is(frame, color, cx, cy, r):
+            continue
+
         out.append((area, cx, cy, r, shape))
 
     out.sort(key=lambda t: t[0], reverse=True)
@@ -473,8 +522,12 @@ def _all_balls(frame, cfg, exclude_rect=None, min_shape=None, min_r=0):
         for area, cx, cy, r, shape in _ball_candidates(frame, c, cfg, exclude_rect):
             if shape < need or r < min_r:
                 continue
+            m = _interior_mean(frame, cx, cy, r) or (0.0, 0.0, 0.0)
+            L, aa, bb = m
             out.append({"color": c, "area": area, "cx": cx, "cy": cy,
-                        "r": r, "shape": shape})
+                        "r": r, "shape": shape,
+                        "L": L, "a": aa, "b": bb,
+                        "chroma": (aa * aa + bb * bb) ** 0.5})
 
     # 黑块如果落在别的球（红/蓝）的圆盘里，它其实是那个球的黑环/暗边
     others = [b for b in out if b["color"] != "black"]
@@ -556,11 +609,13 @@ def judge_here(frame, cfg, color, min_r=25, center_ratio=0.92,
                        "color": seen, "cx": cx, "cy": cy, "r": r,
                        "shape": round(shape, 2), "want": color, "off": off}
 
-    return True, {"reason": "眼前是 %s 球（r=%.0f 形状分 %.2f）"
-                            % (seen, r, shape),
+    return True, {"reason": "眼前是 %s 球（r=%.0f 形状分 %.2f L=%.0f a=%.0f b=%.0f 彩度=%.0f）"
+                            % (seen, r, shape, front["L"], front["a"],
+                               front["b"], front["chroma"]),
                   "color": seen, "cx": cx, "cy": cy, "r": r,
                   "shape": round(shape, 2), "want": color, "off": off,
-                  "n_balls": len(balls)}
+                  "L": front["L"], "a": front["a"], "b": front["b"],
+                  "chroma": front["chroma"], "n_balls": len(balls)}
 
 
 def check_placed(frame, cx, cy, r, expected, cfg):

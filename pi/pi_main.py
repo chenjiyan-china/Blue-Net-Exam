@@ -289,7 +289,17 @@ class PiController:
         板子发来的每条消息都会在这里被分派；二进制帧走 on_state 回调。"""
         for m in self.link.poll():
             # ACK 已经在链路层回过了（poll 里统一处理），这里只管业务
-            self.on_message(m)
+            try:
+                self.on_message(m)
+            except Exception as e:
+                # 关键：**任何一条消息处理失败都不许让进程退出**
+                # （2026-12-05 现场：队友 zone.py 里一个 NameError 直接把
+                #   pi_main 干掉，systemd 重启，任务从中间断掉）
+                import traceback
+                self.log("⚠ 处理 %s 时异常：%s: %s"
+                         % (m.type, type(e).__name__, e))
+                traceback.print_exc()
+                self.state = "WAIT_STOP"
         self.link.heartbeat()
         time.sleep(timeout)
 
@@ -1376,7 +1386,14 @@ class PiController:
         yes = False
         info = {}
         for frame in self._frames(max(self.frames, 2)):
-            yes, info = judge_here(frame, cfg, want, **kw)
+            try:
+                yes, info = judge_here(frame, cfg, want, **kw)
+            except Exception as e:
+                # 队友模块出问题时，不能一直回 YES（会乱放），当"不是目标"处理
+                self.log("⚠ 安置区识别异常：%s: %s —— 这次按 NO 处理"
+                         % (type(e).__name__, e))
+                yes, info = False, {"reason": "zone 模块异常"}
+                break
             if yes:
                 break
         self.log("  判定 %s —— %s"
@@ -1412,7 +1429,11 @@ class PiController:
             return
 
         def find(f):
-            ok, inf = judge_here(f, cfg, want, **kw)
+            try:
+                ok, inf = judge_here(f, cfg, want, **kw)
+            except Exception as e:
+                self.log("⚠ 安置区对中识别异常：%s" % e)
+                return None
             return (inf["cx"], inf["cy"]) if ok else None
 
         aimed = self.visual_center(finder=find)
@@ -1833,7 +1854,7 @@ def main():
                          "等不到就不追，直接回 AIM OK")
     ap.add_argument("--frustum-pick",
                     choices=["largest", "lowest", "center", "any"],
-                    default="largest",
+                    default="lowest",
                     help="M4 圆台的挑法：largest=挑面积最大（最近，默认），"
                          "center=靠中（转盘转时容易被远端圆台骗）")
     ap.add_argument("--track-px", type=int, default=200,
@@ -1878,7 +1899,7 @@ def main():
                     help="M4 判色连看几帧（默认 3；每帧都必须是目标色才算数）")
     ap.add_argument("--judge-votes", type=int, default=0,
                     help="需要几帧是目标色（默认 0 = 全部帧都要）")
-    ap.add_argument("--judge-min-area", type=int, default=0,
+    ap.add_argument("--judge-min-area", type=int, default=37000,
                     help="判色要求圆台面积 >= 这个值（默认 0=不限制；现场可用 40000）。"
                          "太小说明还在边缘 / 太远")
     ap.add_argument("--judge-min-cy", type=float, default=0.50,
