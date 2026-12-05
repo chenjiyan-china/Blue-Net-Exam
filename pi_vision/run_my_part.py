@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """二维码 + 安置区，单独跑的小程序（不接主控、不接车也能用）。
     python3 -m pi_vision.run_my_part --make-test        生成一张测试图
     python3 -m pi_vision.run_my_part --bench 图片.jpg    分析一张图

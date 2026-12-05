@@ -6,6 +6,8 @@
 
     · car.service / crontab 里引用的文件（比如 cam_kill.py）绝对不能删
     · 只有"没人引用 + 不是运行必需"的调试工具才会被删
+    · 诊断/扫描类工具（diag_*.py、check_undefined.py）上车一律不需要，
+      除非被自启动引用 —— 那种情况会自动保留并提示
 
 用法
 ----
@@ -28,9 +30,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEV_ONLY = [
     "webcam.py",          # 颜色相机网页预览
     "webcam_qr.py",       # 二维码相机预览
-    "diag_ball.py",       # 球识别诊断
-    "diag_blue.py",       # 深蓝/浅蓝标定
-    "diag_spin.py",       # 转盘转速标定
+    # 所有 diag_*.py：球/深蓝/转速/面积/转盘/判色 的现场诊断工具
+    # （用通配，以后新加的 diag_ 也自动算进来）
+    "diag_*.py",
+    "check_undefined.py",  # 扫"用了没定义"的名字（开发期用，上车不需要）
     "cam_kill.py",        # 清相机的进程 —— car.service 的 ExecStartPre 会用它！
     "start_car.sh",       # crontab @reboot 用的启动包装（用 systemd 就不需要）
     "install_cron.sh",    # 装 crontab 自启用

@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # install.sh —— 树莓派一键部署（在树莓派上以普通用户运行，会 sudo）
 # 用法：  cd ~/pi_vision/.. && bash pi_vision/install.sh
 set -e

@@ -180,3 +180,14 @@ python3 cleanup_dev.py --yes --tools  # 连一次性工具一起删
 
 > `start_car.sh` 删了也没关系：`car.service` 是直接 `ExecStart=python pi_main.py`，
 > 不经过它；而且仓库里有备份，要用时再拷回来。
+### 诊断 / 扫描类工具
+
+| 文件 | 上车留？ | 说明 |
+|---|---|---|
+| `diag_*.py` | **不留**（通配匹配）| 球识别 / 深蓝浅蓝 / 转盘转速 / 面积 / 转盘全景 / 判色 的现场诊断 |
+| `check_undefined.py` | **不留** | 扫"用了但没定义"的名字，纯开发期工具 |
+| `webcam.py` / `webcam_qr.py` | 不留 | 网页预览 |
+| `cam_kill.py` | **必留** | `car.service` 的 `ExecStartPre` 引用它 → 清理脚本会自动保留 |
+
+> 规则：`cleanup_dev.py` 会先读 `systemctl cat car` + `crontab -l`，
+> **被自启动引用的一律保留**；没被引用的诊断工具全部删掉。

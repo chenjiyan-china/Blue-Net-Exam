@@ -1,4 +1,4 @@
-﻿"""link.py —— 串口协议 v2：编解码 + 后台收线程
+"""link.py —— 串口协议 v2：编解码 + 后台收线程
 
 帧格式:  AA 55 | TYPE | SEQ | LEN | PAYLOAD | CRC8(poly=0x07, 覆盖 TYPE..PAYLOAD)
 所有多字节整数小端有符号。
