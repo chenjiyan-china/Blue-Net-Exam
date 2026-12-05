@@ -218,6 +218,10 @@ class PiController:
         self.coarse_ms = 0       # 第一次粗转（0=不做，交给板子先转到位）
         self.fine_ms = 120       # 单次微调时的最大时长
         self.ms_per_px = 1.2     # 标定值：横向 1 像素 ≈ 多少 ms 的转动
+        # 是否用"上一步的实际位移"在线修正 ms_per_px
+        #   True  = 边转边学（默认，跑几轮后会自动贴合这台车）
+        #   False = 死用 --ms-per-px 给的数（关掉在线评估，行为可复现）
+        self.ms_learn = True
         # 画面里有多个候选时怎么挑（M3 常见：前面一个、边上还有一个）
         #   center  优先"离夹爪竖直线近 + 面积大"（默认，推荐）
         #   largest 只挑面积最大的
@@ -1248,6 +1252,9 @@ class PiController:
                 return True
 
             # ---- 用上一步的结果校准：方向对不对、每像素多少毫秒 ----
+            if prev_dx is not None and prev_ms > 0 and not self.ms_learn:
+                # 关掉在线评估：不用实测比例去改 est，只用固定值
+                prev_dx = None
             if prev_dx is not None and prev_ms > 0:
                 moved = prev_dx - dx      # >0：目标往左挪了（说明我们右转了）
                 # 期望：发正速度 -> 目标左移，所以 moved 应该和 prev_sign 同号
@@ -1825,6 +1832,10 @@ def main():
                     help="第一次粗转毫秒数（填 9000 就是先转 9 秒）")
     ap.add_argument("--fine-ms", type=int, default=120,
                     help="单次微调最长毫秒数（越小越稳但步数多）")
+    ap.add_argument("--no-ms-learn", dest="ms_learn", action="store_false",
+                    default=True,
+                    help="关掉「在线评估 ms/px」：死用 --ms-per-px 的值，"
+                         "对中行为可复现（默认是边转边学）")
     ap.add_argument("--ms-per-px", type=float, default=1.2,
                     help="标定：横向 1 像素 ≈ 多少 ms 转动")
     ap.add_argument("--pick-mode", choices=["center", "largest", "any"],
@@ -2020,12 +2031,14 @@ def main():
     ctrl.search_steps = args.search_steps
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
+    ctrl.ms_learn = args.ms_learn   # 必须在打印汇总之前赋值
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  兜底=%s  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
+          "最多 %d 步  比例学习=%s  兜底=%s  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
           "找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
+             "开" if ctrl.ms_learn else "关(固定 %.2f)" % ctrl.ms_per_px,
              "桶口也回OK" if ctrl.bucket_fallback_ok else "桶口可回FAIL",
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,

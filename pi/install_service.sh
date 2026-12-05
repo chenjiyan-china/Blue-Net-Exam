@@ -65,6 +65,7 @@ WorkingDirectory=$APP_DIR
 ExecStartPre=$PY cam_kill.py --all
 ExecStartPre=/bin/sh -c 'echo waiting for $PORT; while [ ! -e $PORT ]; do sleep 2; done; echo board connected'
 TimeoutStartSec=infinity
+# 想关掉「在线评估 ms/px」就在这行末尾加 --no-ms-learn
 ExecStart=$PY -u pi_main.py $PORT --lease --cam-role color --wait-port 0
 Restart=on-failure
 RestartSec=10
