@@ -175,6 +175,11 @@ class PiController:
         self.m4_wait_stop = 1.5
         # 桶口找不到也让它放：ok = 回 AIM OK（盲放，默认），fail = 老行为
         self.bucket_fallback_ok = True
+        # 板子到任务点会一直发 STOP：同 (station, idx) 在这个窗口内只识别一次，
+        # 后续的重复帧直接用上次结果重发（防止每次重发都重新开始任务）
+        self.stop_repeat_s = 2.0
+        self._last_answer = {"station": None, "idx": None, "req": None,
+                             "rsp": None, "aim": None, "t": 0.0}
         # M4 第几次"识别成功"才真的让板子夹（1=第一次就夹，默认）
         # 2 = 跳过第一轮，等目标转走一圈后再夹
         self.m4_search = True          # 没看到圆台时左右摆一摆找
@@ -489,6 +494,46 @@ class PiController:
         # 注入的假识别（测试 / --demo）：不碰 cv2，原样丢进去
         return self.detect(frame)
 
+    def _send_rsp(self, request_id, ok):
+        """回 RSP，并记下"这个 req 我们答了什么"（重复 STOP 时直接重发）"""
+        self.link.send_judge(request_id, ok)
+        try:
+            self._last_answer["req"] = request_id
+            self._last_answer["rsp"] = bool(ok)
+            self._last_answer["t"] = time.time()
+        except Exception:
+            pass
+
+    def _send_aim(self, request_id, ok):
+        """回 AIM，并记账"""
+        self.link.send_aim(request_id, ok)
+        try:
+            self._last_answer["req"] = request_id
+            self._last_answer["aim"] = bool(ok)
+            self._last_answer["t"] = time.time()
+        except Exception:
+            pass
+
+    def _stop_is_repeat(self, station, obj_index):
+        """这条 STOP 是不是"同一工位同一位置刚答过"的重复帧？
+
+        板子现在到任务点会**一直发 STOP**（怕丢包）。我们要：
+            · 只识别一次，别每次都重新开始任务
+            · 但也不能装死：万一上一条 RSP/AIM 丢了，重发一份就行
+
+        判定：同 (station, idx) 且距离上次回答 < stop_repeat_s 秒 -> 重复。
+        M5 停三次虽然都是 (5,0)，但中间要开车，间隔远大于这个窗口，不受影响。
+        """
+        a = getattr(self, "_last_answer", None)
+        if not a:
+            return False
+        if a.get("station") != station or a.get("idx") != obj_index:
+            return False
+        win = float(getattr(self, "stop_repeat_s", 2.0))
+        if win <= 0:              # 0 = 关掉去重（老行为：每帧都重新识别）
+            return False
+        return (time.time() - a.get("t", 0.0)) <= win
+
     def on_stop(self, request_id, station, obj_index=0):
         """板子停车问一句：「眼前这个是不是目标？」
 
@@ -502,6 +547,24 @@ class PiController:
             AIM OK   → 已经对准，夹
             AIM FAIL → 是目标但没对中（可以按兜底策略处理）
         """
+        # ---- 重复 STOP：只重发上一次的结果，绝不再跑一遍识别 ----
+        if self._stop_is_repeat(station, obj_index):
+            a = self._last_answer
+            self.log("重复 STOP（req=%s，和上一次同工位同位置 %.1f 秒前刚答过）"
+                     "-> 直接重发结果，不重新识别"
+                     % (request_id, time.time() - a.get("t", 0.0)))
+            if a.get("rsp") is not None:
+                self.link.send_judge(request_id, a["rsp"])
+            if a.get("aim") is not None:
+                self.link.send_aim(request_id, a["aim"])
+            a["req"] = request_id
+            a["t"] = time.time()
+            self.state = "WAIT_DONE"
+            return
+
+        self._last_answer = {"station": station, "idx": obj_index,
+                             "req": request_id, "rsp": None, "aim": None,
+                             "t": time.time()}
         self.state = "DETECT"
         # 新的 STOP = 新的问题，旧的"判色那颗"作废
         self._last_pick = None
@@ -529,7 +592,7 @@ class PiController:
         want = self.task_colors.get(kind) or self.target_word
 
         matched = self._match(kind, want, station)
-        self.link.send_judge(request_id, matched)
+        self._send_rsp(request_id, matched)
 
         if not matched:
             self.state = "WAIT_STOP"
@@ -694,11 +757,11 @@ class PiController:
                     # 由它走固定的放置动作（盲放）。位置靠车自己停得准不准。
                     self.log("桶口对中：摆动也没找到 -> 按 --bucket-fallback ok "
                              "仍然回 AIM OK（盲放）")
-                    self.link.send_aim(request_id, True)
+                    self._send_aim(request_id, True)
                     self.state = "WAIT_DONE"
                     return
                 self.log("桶口对中：摆动也没找到 -> AIM FAIL（--bucket-fallback fail）")
-                self.link.send_aim(request_id, False)
+                self._send_aim(request_id, False)
                 self.state = "WAIT_STOP"
                 return
         if self.mode == "servo":
@@ -867,7 +930,7 @@ class PiController:
 
         if not found:
             self.log("M4 阶段 %d：画面里没看到圆台 -> NO" % phase)
-            self.link.send_judge(request_id, False)
+            self._send_rsp(request_id, False)
             self.state = "WAIT_STOP"
             return
 
@@ -876,8 +939,8 @@ class PiController:
             if self.m4_center_once and self.m4_centered:
                 # 已经对准过了：转盘在转，新圆台会自己转进来，别再跟着转
                 self.log("M4 已经对中过了，这次不再动（等新圆台转进来）")
-                self.link.send_judge(request_id, True)
-                self.link.send_aim(request_id, True)
+                self._send_rsp(request_id, True)
+                self._send_aim(request_id, True)
                 self.state = "WAIT_DONE"
                 return
 
@@ -893,8 +956,8 @@ class PiController:
                 if spinning:
                     self.log("M4 对中：转盘一直转（%+.0f px/s），"
                              "这次不追，直接回 AIM OK" % drift)
-                    self.link.send_judge(request_id, True)
-                    self.link.send_aim(request_id, True)
+                    self._send_rsp(request_id, True)
+                    self._send_aim(request_id, True)
                     self.state = "WAIT_DONE"
                     return
                 if drift:
@@ -903,7 +966,7 @@ class PiController:
 
             self.log("M4 对中：最近圆台 (%d,%d) 面积 %d（不看颜色）"
                      % (found["cx"], found["cy"], found["area"]))
-            self.link.send_judge(request_id, True)
+            self._send_rsp(request_id, True)
             if self.mode == "servo":
                 ok = self.visual_center(finder=self._finder_frustum)
             else:
@@ -990,7 +1053,7 @@ class PiController:
 
         self.log("M4 判色：最近圆台是 %s，目标 %s -> %s"
                  % (found["color"], want or "?", "YES" if matched else "NO"))
-        self.link.send_judge(request_id, matched)
+        self._send_rsp(request_id, matched)
 
         if not matched:
             self.log("颜色不对：保持静止，等转盘下一个")
@@ -1108,7 +1171,7 @@ class PiController:
         if not aimed and self.aim_fallback_ok:
             self.log("⚠ 对中没收敛，但 --aim-fallback ok：仍然告诉板子可以夹")
             aimed = True
-        self.link.send_aim(request_id, aimed)
+        self._send_aim(request_id, aimed)
         self.state = "WAIT_DONE" if aimed else "WAIT_STOP"
         return aimed
 
@@ -1362,7 +1425,7 @@ class PiController:
         mod = self._zone_module()
         if mod is None:
             self.log("⚠ 找不到队友的安置区模块 pi_vision.zone")
-            self.link.send_judge(request_id, False)
+            self._send_rsp(request_id, False)
             return
         zone_mod, cfg_mod = mod
         cfg = {"ZONE": getattr(cfg_mod, "ZONE", {})}
@@ -1370,7 +1433,7 @@ class PiController:
         want_id = self.zone_code or 0
         if not want_id:
             self.log("还没拿到安置区编号 C（先完成扫码）")
-            self.link.send_judge(request_id, False)
+            self._send_rsp(request_id, False)
             return
 
         color_of = {1: "red", 2: "blue", 3: "black"}
@@ -1426,7 +1489,7 @@ class PiController:
             self.log("⚠ 第 %d 次仍没认出目标 %s —— 强行判 YES，"
                      "让板子在当前位置撞开并放置" % (self._zone_round, want))
 
-        self.link.send_judge(request_id, yes)
+        self._send_rsp(request_id, yes)
 
         if not yes:
             # 这个位置不是目标区，板子会开去下一个位置再问
@@ -1437,12 +1500,12 @@ class PiController:
             # 认不出球就没法对中，直接给 AIM OK，
             # 让板子走它固定的撞开 / 放置动作
             self.log("  跳过对中，直接 AIM OK")
-            self.link.send_aim(request_id, True)
+            self._send_aim(request_id, True)
             self.state = "WAIT_DONE"
             return
 
         if self.mode != "servo":
-            self.link.send_aim(request_id, True)
+            self._send_aim(request_id, True)
             self.state = "WAIT_DONE"
             return
 
@@ -1468,16 +1531,16 @@ class PiController:
                 break
         if not zone:
             self.log("安置区里没找到 %d 号环" % want_id)
-            self.link.send_judge(request_id, False)
+            self._send_rsp(request_id, False)
             self.state = "WAIT_STOP"
             return
 
         self.log("安置区 %d 号环 (%d,%d) r=%d"
                  % (want_id, zone["cx"], zone["cy"], zone["r"]))
-        self.link.send_judge(request_id, True)
+        self._send_rsp(request_id, True)
 
         if self.mode != "servo":
-            self.link.send_aim(request_id, True)
+            self._send_aim(request_id, True)
             self.state = "WAIT_DONE"
             return
 
@@ -1908,6 +1971,9 @@ def main():
                     help="找不到桶时左右摆动一步多少 ms（0=不搜，默认 250）")
     ap.add_argument("--bucket-sweep-rounds", type=int, default=2,
                     help="摆动几轮（每轮 +a/-2a/+2a/-a，回到原位，默认 2）")
+    ap.add_argument("--stop-repeat-s", type=float, default=2.0,
+                    help="同一工位同一位置在这个秒数内重复收到 STOP 就只识别一次，"
+                         "直接重发上次结果（默认 2.0）")
     ap.add_argument("--bucket-fallback", choices=["fail", "ok"], default="ok",
                     help="桶口找不到 / 对不上时怎么办：ok=仍然回 AIM OK（盲放，默认），"
                          "fail=回 AIM FAIL（板子会停住）")
@@ -2004,6 +2070,7 @@ def main():
     ctrl.cam_profile = args.profile
     ctrl.aim_fallback_ok = (args.aim_fallback == "ok")
     ctrl.bucket_fallback_ok = (args.bucket_fallback == "ok")
+    ctrl.stop_repeat_s = max(float(args.stop_repeat_s), 0.0)
     ctrl.pick_mode = args.pick_mode
     ctrl.pick_band = abs(float(args.pick_band))
     ctrl.track_px = max(int(args.track_px), 0)   # 0 = 关闭跟踪
@@ -2039,11 +2106,12 @@ def main():
     ctrl.bucket_sweep_ms = args.bucket_sweep_ms
     ctrl.bucket_sweep_rounds = args.bucket_sweep_rounds
     print("对中设置：mode=%s  容差 ±%dpx  对中目标=中心%+dpx  对不上时=%s  "
-          "最多 %d 步  兜底=%s  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
+          "最多 %d 步  重复STOP窗口=%.1fs  兜底=%s  挑球=%s(±%.0f%%)  挑圆台=%s  跟踪=%s  "
           "找目标=%s(%d×%dms)  M4=%s  相机=%s"
           % (args.mode, args.tol_px, ctrl.aim_offset_px,
              "仍然夹(AIM OK)" if ctrl.aim_fallback_ok else "停(AIM FAIL)",
              args.align_steps,
+             ctrl.stop_repeat_s,
              "桶口也回OK" if ctrl.bucket_fallback_ok else "桶口可回FAIL",
              {"center": "靠中", "largest": "最大", "any": "任意"}[args.pick_mode],
              ctrl.pick_band * 100,
