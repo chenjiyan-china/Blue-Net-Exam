@@ -287,6 +287,24 @@ class PiController:
         """主循环的一拍：收帧 → 交给 on_message 处理 → 短暂休眠。
         
         板子发来的每条消息都会在这里被分派；二进制帧走 on_state 回调。"""
+        # 串口掉线（USB 松动 / 供电跌落）时：重连，别在这里死掉
+        if getattr(self.link, "link_down", False):
+            if not getattr(self, "_reconnecting", False):
+                self._reconnecting = True
+                self.log("⚠ 串口断开：%s —— 尝试重连"
+                         % getattr(self.link, "link_error", ""))
+                ok = self.link.try_reopen(wait=3.0)
+                self._reconnecting = False
+                if ok:
+                    self.log("串口已重连（第 %d 次）"
+                             % getattr(self.link, "reopen_count", 0))
+                    self.state = "WAIT_STOP"
+                else:
+                    self.log("⚠ 串口重连失败：%s（2 秒后再试）"
+                             % getattr(self.link, "link_error", ""))
+                    time.sleep(2.0)
+                    return
+
         for m in self.link.poll():
             # ACK 已经在链路层回过了（poll 里统一处理），这里只管业务
             try:

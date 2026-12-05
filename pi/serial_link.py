@@ -206,7 +206,41 @@ class SerialTransport:
 
     def __init__(self, port, baud=115200, timeout=0.02):
         import serial  # 延迟导入，纯协议测试时不需要 pyserial
+        self.port = port
+        self.baud = baud
+        self.timeout = timeout
         self.ser = serial.Serial(port, baud, timeout=timeout)
+        self.reopen_count = 0
+
+    def reopen(self, wait=2.0):
+        """串口掉线后重开：USB 拔插/复位后设备会消失几秒，先等它回来。
+
+        返回 True/False。失败不抛异常 —— 由上层决定要不要继续等。
+        """
+        import serial
+        try:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            deadline = time.time() + max(float(wait), 0.0)
+            last_err = None
+            while True:
+                try:
+                    self.ser = serial.Serial(self.port, self.baud,
+                                             timeout=self.timeout)
+                    self.reopen_count += 1
+                    return True
+                except Exception as e:      # 设备还没回来 / 被别的进程占着
+                    last_err = e
+                    if time.time() >= deadline:
+                        break
+                    time.sleep(0.2)
+            self.last_error = "重开失败: %s" % last_err
+            return False
+        except Exception as e:
+            self.last_error = "重开异常: %s" % e
+            return False
 
     def write(self, data):
         """写进对端能读到的缓冲区。"""
@@ -323,15 +357,48 @@ class SerialLink:
         self.qr_seq = 0
         self.on_state = None        # fn(state, arg)：收到 T_STATE 时回调
 
+        # 链路健康：串口掉线（USB 松动/供电跌落）时置位，由主循环处理重连
+        self.link_down = False
+        self.link_error = ""
+        self.reopen_count = 0
+
     # ---------- 底层 ----------
     def _next_seq(self):
         """下一个 ASCII 帧序号（1~999 循环）。"""
         self.seq = self.seq % 999 + 1
         return self.seq
 
+    def link_is_down(self):
+        return self.link_down
+
+    def try_reopen(self, wait=2.0):
+        """串口掉线后尝试重开（USB 拔插后设备要几秒才回来）"""
+        fn = getattr(self.tr, "reopen", None)
+        if fn is None:
+            self.link_error = "这个 transport 不支持重开"
+            return False
+        ok = fn(wait=wait)
+        if ok:
+            self.buf.clear()
+            self._pending = []
+            self.last_rx = time.time()
+            self.link_down = False
+            self.reopen_count += 1
+            self.link_error = ""
+        else:
+            self.link_error = getattr(self.tr, "last_error", "重开失败")
+        return ok
+
     def _drain(self):
         """把串口里现有的字节全部读进 self.buf（不做解析）。"""
-        data = self.tr.read()
+        try:
+            data = self.tr.read()
+        except Exception as e:
+            # 串口掉线：不能把异常抛给主循环，标记后由上层重连
+            if not self.link_down:
+                self.link_error = "%s: %s" % (type(e).__name__, e)
+            self.link_down = True
+            return
         if data:
             self.buf.extend(data)
 
@@ -476,7 +543,14 @@ class SerialLink:
         seq = self._next_seq()
         frame = build_frame(mtype, seq, fields)
         with self._tx_lock:
-            self.tr.write(frame)
+            try:
+                self.tr.write(frame)
+            except Exception as e:
+                # 串口掉线：标记后返回，由主循环重连（不能把异常抛给业务层）
+                if not self.link_down:
+                    self.link_error = "写失败: %s: %s" % (type(e).__name__, e)
+                self.link_down = True
+                return seq
             self.stats["tx"] += 1
         text = frame.decode("ascii", "replace").strip()
         if not text.startswith("$HB"):
