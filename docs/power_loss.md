@@ -236,3 +236,23 @@ python3 mission_test.py            # 流程能跑通
 不会。`pi_main` 跑起来只在内存里处理，除非显式 `--save`；
 串口日志只打到终端。所以**断电风险来自系统（vscode / 日志 / 更新），
 不是来自我们的代码**。
+## 现成脚本（2026-12-05）
+
+```bash
+# 开启只读根分区（装 overlayroot + 改 cmdline，重启后生效）
+sudo bash ~/projects/car/pi/enable_overlay.sh
+sudo reboot
+
+# 想临时改代码/配置：先关掉，改完再开
+sudo bash ~/projects/car/pi/disable_overlay.sh
+sudo reboot
+```
+
+开关的本质就是 `/boot/firmware/cmdline.txt` 里有没有 `overlayroot=tmpfs`；
+启动分区不受 overlay 影响，所以这两个脚本在只读模式下也能跑。
+
+**开启后要注意：**
+- 重启前在卡上做的任何修改都会丢（包括 VS Code 远程保存的文件）
+- 日志写进内存（`~/projects/car/logs/main.log`），重启就没了 —— 要留就
+  `cp ~/projects/car/logs/main.log /boot/firmware/`（启动分区不 overlay）
+- 断电恢复成卡上原来的状态，这正是我们想要的
