@@ -44,3 +44,8 @@ place.json
 docs/蓝网三轮视觉设计报告*.docx
 # Office 打开文件时的临时锁文件
 ~\$*
+
+# 手工备份 / 坏文件，不入库
+*.bak*
+*.broken*
+*~
